@@ -406,7 +406,9 @@ async def authenticate(mode: str = "auto") -> dict:
         `error`. Also "toggle_failed", "no_auth_submit", "bad_mode",
         "no_entry", "already_in_application".
       - "unsupported_auth_flow" — not a Workday host (credentials are only
-        ever used on *.myworkdayjobs.com / *.myworkday.com / *.workday.com),
+        ever used on *.myworkdayjobs.com / *.myworkday.com / *.workday.com /
+        *.myworkdaysite.com, and on myworkdaysite.com only when the URL names
+        the tenant, /recruiting/<tenant>/),
         or no password field. Park; the user signs in by hand.
       - "recently_submitted" — an auth submit hit this tenant < 60s ago, so
         the page was only classified. Wait, then call again.
@@ -451,7 +453,8 @@ async def open_verification_link(url: str) -> dict:
     NEW tab of the session, read up to 300 chars of its text, close it, and
     reload the original application tab. Only https links whose ASCII host
     is on a Workday domain (dot-boundary: *.myworkdayjobs.com,
-    *.myworkday.com, *.workday.com), with no userinfo and no port, and on the
+    *.myworkday.com, *.workday.com, *.myworkdaysite.com), with no userinfo and
+    no port, and on the
     same Workday domain as the active tab, are opened; anything else returns
     {status: "not_allowed"} untouched.
     Returns {status: "opened", text_excerpt, note}. Then call authenticate()

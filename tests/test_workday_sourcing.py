@@ -172,6 +172,23 @@ def test_parse_non_workday_url_is_none():
         assert workday.parse_workday_url(url) is None, url
 
 
+def test_parse_myworkdaysite_twin():
+    """Workday's own API returns this address as externalUrl for some tenants
+    (Snap); the tenant is a path segment there."""
+    got = workday.parse_workday_url(
+        "https://wd1.myworkdaysite.com/recruiting/snapchat/snap/job/"
+        "Los-Angeles-California/Product-Manager--Ad-Tech_R0047474-1")
+    assert got["tenant"] == "snapchat" and got["shard"] == "wd1", got
+    assert got["site"] == "snap", got
+    assert got["external_path"] ==         "/job/Los-Angeles-California/Product-Manager--Ad-Tech_R0047474-1", got
+    got = workday.parse_workday_url(
+        "https://wd1.myworkdaysite.com/en-US/recruiting/snapchat/snap")
+    assert (got["tenant"], got["site"], got["external_path"]) ==         ("snapchat", "snap", None), got
+    for url in ("https://wd1.myworkdaysite.com/", "https://wd1.myworkdaysite.com/login",
+                "https://myworkdaysite.com/recruiting/snapchat/snap"):
+        assert workday.parse_workday_url(url) is None, url
+
+
 def test_parse_host_with_no_site():
     got = workday.parse_workday_url("https://nvidia.wd5.myworkdayjobs.com/")
     assert got["tenant"] == "nvidia" and got["shard"] == "wd5"

@@ -176,7 +176,7 @@ _REQ_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{1,63}$")
 
 def parse_workday_url(url: str) -> dict | None:
     """{"tenant","shard","site","external_path","host"} for any myworkdayjobs
-    URL, else None.
+    URL (or its myworkdaysite.com/recruiting/{tenant}/{site} twin), else None.
 
     Handles the board root, a /en-US/ (or /de-DE/, /en/) locale prefix, a full
     /job/... detail path, and the /wday/cxs/... API form. A host with no site
@@ -188,13 +188,31 @@ def parse_workday_url(url: str) -> dict | None:
     p = urlparse(url if "//" in url else "https://" + url)
     host = (p.hostname or "").lower()
     labels = host.split(".")
+    parts = [seg for seg in p.path.split("/") if seg]
+    if len(labels) == 3 and labels[1:] == ["myworkdaysite", "com"]:
+        # Workday's alternate candidate-site address, which its own API hands
+        # back as a posting's externalUrl for some tenants (e.g. Snap):
+        #   https://{shard}.myworkdaysite.com/[locale/]recruiting/{tenant}/{site}/job/...
+        # The tenant is in the PATH here, not the host.
+        shard = labels[0]
+        while parts and _LOCALE_RE.match(parts[0]):
+            parts = parts[1:]
+        if len(parts) < 2 or parts[0].lower() != "recruiting" or not shard:
+            return None
+        tenant = parts[1].lower()
+        site = parts[2] if len(parts) > 2 else ""
+        rest = parts[3:]
+        external_path = None
+        if rest and rest[0].lower() == "job":
+            external_path = "/" + "/".join(rest)
+        return {"tenant": tenant, "shard": shard, "site": site,
+                "external_path": external_path, "host": host}
     if len(labels) != 4 or labels[2:] != ["myworkdayjobs", "com"]:
         return None
     tenant, shard = labels[0], labels[1]
     if not tenant or not shard:
         return None
 
-    parts = [seg for seg in p.path.split("/") if seg]
     # API form: /wday/cxs/{tenant}/{site}/...
     if len(parts) >= 4 and parts[0] == "wday" and parts[1] == "cxs":
         site, rest = parts[3], parts[4:]

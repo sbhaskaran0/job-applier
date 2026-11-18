@@ -413,6 +413,28 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-11-18 session — `myworkdaysite.com` sign-in gap, registry test leak.**
+  - **Gap:** a run parked at sign-in on a `wd1.myworkdaysite.com/recruiting/...`
+    posting because that host was not in `_WORKDAY_DOMAINS`. It IS a Workday
+    address: Workday's own CXS API on `snapchat.wd1.myworkdayjobs.com` returns it
+    as the posting's `externalUrl` (checked 2026-11-18). Added to the allowlist.
+  - **Tenant key, not host:** on `myworkdaysite.com` one host serves many
+    companies and the tenant is the path segment after `/recruiting/`. New
+    `browser.workday_tenant_key(url)` returns the host on `myworkdayjobs.com` and
+    `host/recruiting/<tenant>` on the shared address; the attempt ledger and the
+    account registry are filed under it. A shared-address URL with no tenant in
+    the path yields no key and `authenticate` returns `unsupported_auth_flow`
+    without typing anything. `clear_auth_ledger` accepts a URL or that key.
+    `providers.workday.parse_workday_url` parses the shared address too.
+  - **Registry leak fixed:** `tests/test_stale_controls.py` built a session
+    without `_registry_path = False`, so every run wrote
+    `acme.wd12.myworkdayjobs.com` / `me@example.test` into the ACTIVE profile's
+    `data/workday_accounts.json`. Fixed; the row was removed and the Capital One
+    account (created and signed in on 2026-11-13) was recorded as `active`.
+  - **Verified:** unit suites only. Not yet run live on a `myworkdaysite.com`
+    tenant; Snap may still park as SSO-only.
+  - **Tracker:** pending, see `docs/tracker-pending.md` (taskman now answers
+    401 `invalid bearer token`; `TASKMAN_API_KEY` is unset in the shell).
 - **2026-11-13 session — first completed Workday application; registry, sign-in
   classification, date and search-box widgets, `technical` flag; skills gain a
   Chrome fallback lane.** Branch `integrate/fixes-2026-10`, PR #14 open to
@@ -1042,7 +1064,9 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
   allows 1 failed sign-in per tenant per 24h; after `bad_credentials` every
   `authenticate` returns `bad_credentials` without submitting. Only the user's
   explicit request may call `clear_auth_ledger`. **Credentials are typed only on
-  Workday hosts** (`*.myworkdayjobs.com` / `*.myworkday.com` / `*.workday.com`);
+  Workday hosts** (`*.myworkdayjobs.com` / `*.myworkday.com` / `*.workday.com` /
+  `*.myworkdaysite.com`, the last only when the URL names the tenant as
+  `/recruiting/<tenant>/`);
   elsewhere `unsupported_auth_flow` and park. Never paste or invent a password.
 - **background.md current role ends Oct 2026:** when it does, flip `profile.yaml`
   `experience[0]` (`current: true` to an `end` date) so Workday My Experience

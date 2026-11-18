@@ -1,7 +1,9 @@
 """Workday tenant-account registry (per profile: data/workday_accounts.json).
 
-Which Workday tenants (keyed by host, e.g. acme.wd5.myworkdayjobs.com) have an
-account for the user's email, and whether we can sign in to it:
+Which Workday tenants have an account for the user's email. Keyed by tenant:
+the host (acme.wd5.myworkdayjobs.com), or "host/recruiting/tenant" on the shared
+myworkdaysite.com address (see browser.workday_tenant_key). Each row also says
+whether we can sign in to that account:
 
   active                  we created it, or signed in to it successfully
   exists_unknown_password create-account said it already exists and we did

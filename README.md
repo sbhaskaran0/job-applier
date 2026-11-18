@@ -208,7 +208,9 @@ creates the tenant account from the local-only
 `profiles/<id>/secrets/credentials.yaml`, server-side: the password is never
 returned, never passes through `fill_field` / `fill_many` (they refuse password
 fields), is masked in every read, and is dropped from `capture_submission` and
-`save_answer`. Credentials are typed only on Workday hosts. A per-tenant ledger
+`save_answer`. Credentials are typed only on Workday hosts (including
+`myworkdaysite.com`, an alternate Workday address some companies' postings use,
+where the company is named in the URL path). A per-tenant ledger
 (`profiles/<id>/runtime/auth_attempts.json`) allows at most one failed sign-in
 per tenant per 24h plus a 60s resubmit guard, so a wrong password cannot lock the
 account.

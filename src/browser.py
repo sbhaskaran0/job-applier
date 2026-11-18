@@ -1346,7 +1346,17 @@ _STEP_TEXT_RE = re.compile(r"\bstep \d+ of \d+\b", re.I)
 
 # Workday domains, matched on a dot boundary. Credentials are only ever
 # typed on these hosts; open_verification_link only opens these hosts.
-_WORKDAY_DOMAINS = ("myworkdayjobs.com", "myworkday.com", "workday.com")
+# myworkdaysite.com is Workday's alternate candidate-site address: Workday's
+# own job API (on myworkdayjobs.com) returns it as a posting's externalUrl for
+# some tenants (verified 2026-11-18 for Snap). There the tenant is a PATH
+# segment (/recruiting/{tenant}/...), so one host serves many companies; see
+# workday_tenant_key.
+_WORKDAY_DOMAINS = ("myworkdayjobs.com", "myworkday.com", "workday.com",
+                    "myworkdaysite.com")
+_SHARED_HOST_DOMAINS = ("myworkdaysite.com",)
+_RECRUITING_TENANT_RE = re.compile(
+    r"^/(?:[a-z]{2}(?:-[a-z]{2})?/)?recruiting/([a-z0-9][a-z0-9_-]*)(?:/|$)",
+    re.I)
 
 
 def workday_domain(host: str) -> str | None:
@@ -1363,6 +1373,32 @@ def workday_domain(host: str) -> str | None:
 
 def is_workday_host(host: str) -> bool:
     return workday_domain(host) is not None
+
+
+def workday_tenant_key(url: str) -> str:
+    """The key one Workday TENANT's account state is filed under (attempt
+    ledger and account registry), or "" when `url` is not a Workday page or
+    its tenant cannot be told.
+
+    On *.myworkdayjobs.com the host names the tenant, so the key is the host.
+    On *.myworkdaysite.com every company shares the host and the tenant is the
+    path segment after /recruiting/, so the key is "host/recruiting/tenant".
+    Keying those by host alone would let one company's bad password lock out,
+    or one company's account vouch for, every other company on that host; a
+    shared-host URL with no /recruiting/{tenant} therefore yields "" and the
+    caller must not use credentials."""
+    try:
+        p = urlparse(url or "")
+    except Exception:
+        return ""
+    host = (p.hostname or "").lower().rstrip(".")
+    domain = workday_domain(host)
+    if domain is None:
+        return ""
+    if domain in _SHARED_HOST_DOMAINS:
+        m = _RECRUITING_TENANT_RE.match(p.path or "")
+        return f"{host}/recruiting/{m.group(1).lower()}" if m else ""
+    return host
 
 
 def _host_of(url: str) -> str:
@@ -4519,7 +4555,13 @@ class BrowserSession:
 
     def clear_auth_ledger(self, tenant: str = "") -> dict:
         led = self._ledger_load()
-        host = (_host_of(tenant) or tenant or "").strip().lower()
+        # A URL resolves to its tenant key; anything else is taken as the
+        # key itself (a bare host, or "host/recruiting/tenant").
+        raw = (tenant or "").strip()
+        host = (workday_tenant_key(raw) if "://" in raw else raw).lower()
+        if raw and not host:
+            return {"status": "cleared", "tenants": [],
+                    "note": "that URL does not name a Workday tenant"}
         if host:
             cleared = [host] if led.pop(host, None) is not None else []
         else:
@@ -4563,7 +4605,14 @@ class BrowserSession:
         if not self._on_workday():
             return out("unsupported_auth_flow",
                        note="credentials are only ever used on a Workday host")
-        host = _host_of(self.page.url)
+        # `host` is the TENANT key (see workday_tenant_key), not always a
+        # bare hostname: the ledger and the registry are filed under it.
+        host = workday_tenant_key(self.page.url)
+        if not host:
+            return out("unsupported_auth_flow",
+                       note="this Workday address serves many companies and "
+                            "the page URL does not name the tenant "
+                            "(/recruiting/<tenant>/); not using credentials")
         if self._ledger_blocked(host):
             return out("bad_credentials",
                        note="a bad password was recorded for this tenant in the "

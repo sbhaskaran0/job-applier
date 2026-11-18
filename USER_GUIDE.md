@@ -825,6 +825,10 @@ for your email and whether the agent can sign in (`active`,
 `exists_unknown_password`, `sso_only`). Never shows a password.
 - `open_verification_link(url)` — open a Workday verification link from your
 email in a side tab, then reload the application tab (Workday hosts only).
+Workday hosts are `myworkdayjobs.com`, `myworkday.com`, `workday.com` and
+`myworkdaysite.com`. On `myworkdaysite.com` many companies share one address, so
+the account list and the sign-in attempt log are kept per company (the name
+after `/recruiting/` in the URL), never per address.
 - `clear_auth_ledger([tenant])` — **only on your request**; lifts the
 failed-sign-in lockout for a tenant.
 - `screenshot([path])` — capture the page for review (saved under the profile's

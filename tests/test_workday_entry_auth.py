@@ -985,11 +985,57 @@ def test_verification_link_must_match_the_tab_workday_domain():
 
 def test_workday_host_is_dot_boundary():
     for h in ("acme.wd5.myworkdayjobs.com", "myworkday.com", "wd3.myworkday.com",
-              "acme.workday.com"):
+              "acme.workday.com", "wd1.myworkdaysite.com"):
         assert browser.is_workday_host(h), h
     for h in ("evilmyworkdayjobs.com", "workday.evil.com", "myworkdayjobs.com.evil.io",
-              "icims.com", "", "acme.wd5.myworkdayjоbs.com"):
+              "icims.com", "", "acme.wd5.myworkdayjоbs.com",
+              "evilmyworkdaysite.com", "wd1.myworkdaysite.com.evil.io"):
         assert not browser.is_workday_host(h), h
+
+
+def test_tenant_key_is_the_host_except_on_the_shared_address():
+    k = browser.workday_tenant_key
+    assert k("https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/x") ==         "acme.wd5.myworkdayjobs.com"
+    # myworkdaysite.com: many companies on one host, tenant in the path
+    assert k("https://wd1.myworkdaysite.com/recruiting/snapchat/snap/job/LA/PM_R1")         == "wd1.myworkdaysite.com/recruiting/snapchat"
+    assert k("https://wd1.myworkdaysite.com/en-US/recruiting/Snapchat/snap/login")         == "wd1.myworkdaysite.com/recruiting/snapchat"
+    assert k("https://wd1.myworkdaysite.com/recruiting/otherco/site") !=         k("https://wd1.myworkdaysite.com/recruiting/snapchat/snap")
+    # no tenant in the path, or not Workday at all: no key
+    for url in ("https://wd1.myworkdaysite.com/", "https://wd1.myworkdaysite.com/login",
+                "https://wd1.myworkdaysite.com/recruiting/",
+                "https://boards.greenhouse.io/acme", "", "not a url"):
+        assert k(url) == "", url
+
+
+def test_shared_address_files_state_per_tenant_not_per_host():
+    """A bad password at one company on wd1.myworkdaysite.com must not lock,
+    and an account there must not vouch for, another company on that host."""
+    a = "wd1.myworkdaysite.com/recruiting/snapchat"
+    site = FakeSite(mode="sign_in", exists=True, host=a)
+    s = SiteSession(site, registry={a: dict(ACTIVE["acme.wd5.myworkdayjobs.com"])})
+    res = with_creds(lambda: asyncio.run(s.authenticate()))
+    assert res["status"] == "authenticated" and site.submits == ["sign_in"], res
+    assert list(s._ledger_load()) == [a], s._ledger_load()
+    # another tenant on the same host has no registry row: it is NOT signed in
+    # to on the strength of the first one, it goes down the create path.
+    b = "wd1.myworkdaysite.com/recruiting/otherco"
+    site2 = FakeSite(mode="create_account", host=b)
+    s2 = SiteSession(site2, registry=s._reg_load())
+    res = with_creds(lambda: asyncio.run(s2.authenticate()))
+    assert site2.submits and site2.submits[0] == "create", (res, site2.submits)
+    assert set(s2._reg_load()) >= {a, b}
+
+
+def test_shared_address_without_a_tenant_in_the_url_uses_no_credentials():
+    # https://wd1.myworkdaysite.com/x/job/1 : a Workday host, but no
+    # /recruiting/<tenant>/ in the path, so there is no tenant to file under.
+    site = FakeSite(mode="sign_in", exists=True, host="wd1.myworkdaysite.com")
+    s = SiteSession(site)
+    res = with_creds(lambda: asyncio.run(s.authenticate()))
+    assert res["status"] == "unsupported_auth_flow", res
+    assert site.submits == [] and site.filled == {}, (site.submits, site.filled)
+    assert s._ledger_load() == {}
+
 
 
 def test_open_verification_link_refuses_without_opening():

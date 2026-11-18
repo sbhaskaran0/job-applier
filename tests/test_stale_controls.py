@@ -164,6 +164,7 @@ class DomSession(browser.BrowserSession):
                         "title": "", "url": ""}
         self.active_id = 0
         self._ledger_path = False
+        self._registry_path = False   # nor the real Workday account registry
         self.done = False
         self.typed = {}
 
