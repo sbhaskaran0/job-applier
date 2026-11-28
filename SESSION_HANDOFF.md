@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-11-13.
+per-session narrative lives in `git log` + taskman. Last updated 2026-11-27.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -413,6 +413,23 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-11-27 session — tailoring + a 3-job batch run; cover-letter ordering
+  gap logged.** Tailored resume + letter for DoorDash (Product Strategy and
+  Operations) and Stedi (Payer Strategy & Operations), then `/apply-batch` of
+  DoorDash, Stedi and Stripe (Risk Operations Analyst): all 3 submitted, each
+  confirmed by its success page (Stripe also by its confirmation email).
+  - **Gap (backlog, `docs/tracker-pending.md`):** the Stedi Ashby form had no
+    cover-letter slot, so the approved tailored letter was never sent.
+    Planned fix: check the form for a slot before drafting a letter in
+    `/tailor-application`, `/apply-batch` and `/apply-to-job`.
+  - **Gotchas seen live:** the `answer-crafter` agent type was not registered
+    in the session (the file exists), so Stage B ran on `general-purpose`
+    pinned to Opus with the file as its instructions. The DoorDash Greenhouse
+    race combobox fuzzy-committed "Asian: East Asian" for the profile value
+    "Asian"; check options before filling subgroup lists. A Stedi Ashby submit
+    returned `attempted` although the page showed success; `get_job_text`
+    settled it and `log_application` recorded it.
+  - **Not code:** no `src/` change this session, nothing to restart.
 - **2026-11-18 session — `myworkdaysite.com` sign-in gap, registry test leak.**
   - **Gap:** a run parked at sign-in on a `wd1.myworkdaysite.com/recruiting/...`
     posting because that host was not in `_WORKDAY_DOMAINS`. It IS a Workday

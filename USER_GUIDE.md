@@ -962,6 +962,11 @@ hand. Workday also **never exposes salary data** anywhere in its API, so every
 Workday row shows "salary not listed", which is the platform, not a missed
 extraction.
 - **Greenhouse cover-letter upload and read-back** was verified live on 2026-11-13 (Stripe and Tailscale forms).
+- **Tailored cover letters are drafted before the form is checked.** `/tailor-application`
+reads only the job description, so it can draft a letter for a form that has nowhere to
+submit one (seen on a Stedi Ashby form, 2026-11-27). The letter is still saved, but the
+apply run cannot send it. Glance at the application form first if you want to skip the letter.
+A fix is planned in `docs/tracker-pending.md`.
 
 ---
 
