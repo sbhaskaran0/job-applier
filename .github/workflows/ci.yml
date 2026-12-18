@@ -51,10 +51,22 @@ jobs:
       # idna comes along as an httpx dependency; click and zstandard also show
       # up locally but are optional inside httpx (both guarded by
       # `except ImportError`), so a bare runner does not need them.
+      #
+      # 2026-12-17: the draft suites (test_drafts*.py, test_chat_draft_event.py,
+      # test_regenerate_resume.py) are pytest-style: they use fixtures and have
+      # no __main__ runner, so `python tests/x.py` only imports them. They need
+      # pytest, fastapi (server.chat, server.drafts_api, the TestClient) and
+      # python-docx (the resume rebuild). Measured in a clean venv: with these
+      # five packages the loop below exits 0 and pytest runs every test. The
+      # loop stays because the standalone suites are written to be run that
+      # way; the pytest pass is what actually executes the fixture-based ones.
+      # The cache plugin is off so pytest leaves nothing in the checkout for
+      # the bootstrap guard below to trip on.
       - name: Tests
         run: |
-          pip install pyyaml httpx
+          pip install pyyaml httpx pytest fastapi python-docx
           for t in tests/test_*.py; do echo "--- $t"; python "$t" || exit 1; done
+          python -m pytest tests -q -p no:cacheprovider
 
       # GitHub's checkout IS a profiles-less clone (profiles/* is gitignored,
       # only profiles/_template/ ships), i.e. the exact condition JOB-131

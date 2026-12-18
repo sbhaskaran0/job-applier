@@ -707,7 +707,8 @@ flowchart TD
     PF -->|"hit"| X(["fail"])
     PF -->|"clean"| SY["compileall — syntax"]
     SY --> T["tests/test_*.py<br/>(standalone; each exits non-zero on failure)"]
-    T --> BOOT["profiles-less checkout bootstraps?<br/>(GitHub's checkout has no profiles/&lt;id&gt;/,<br/>same as JOB-131)"]
+    T --> PT["python -m pytest tests<br/>(runs the fixture-based draft suites,<br/>which the standalone loop only imports)"]
+    PT --> BOOT["profiles-less checkout bootstraps?<br/>(GitHub's checkout has no profiles/&lt;id&gt;/,<br/>same as JOB-131)"]
     F --> TS["npm ci → npm run build<br/>tsc -b catches duplicate/missing imports"]
     BOOT --> OK(["pass"])
     TS --> OK
@@ -715,6 +716,12 @@ flowchart TD
 
 A dropped function that nothing calls yet (`store.yield_history()`, also lost in
 that merge) is invisible to all of these — only review catches it.
+
+Since 2026-12-17 the Tests step installs `pyyaml httpx pytest fastapi
+python-docx` and also runs `python -m pytest tests`: the draft suites
+(`test_drafts*.py`, `test_chat_draft_event.py`, `test_regenerate_resume.py`)
+use pytest fixtures and have no standalone runner, so the loop alone would
+import them without running a single test.
 
 The Tests step installs `pyyaml` and `httpx`, not just `pyyaml` — measured by
 running the suite under an import tracer rather than guessed: `tests/

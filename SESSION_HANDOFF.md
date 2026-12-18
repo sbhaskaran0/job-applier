@@ -505,6 +505,20 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     Refresh after the add: 24,715 scanned, 486 new qualifying roles; feed is
     709 roles at 345 employers (was 231 at 60). To undo, delete the three
     commented groups at the end of the file.
+  - **2026-12-17: everything pending committed and pushed** (`e6a9565` on
+    `integrate/fixes-2026-10`, PR #14), including the 2026-11-26 document
+    workspace. CI then failed on two things from that older work, both fixed
+    in the follow-up commit: (1) `frontend/package-lock.json` lacked the
+    `@floating-ui/dom` entry (an optional TipTap dependency), which the
+    runner's npm rejects in `npm ci` though local npm 11.6.2 accepted it;
+    repaired with `npx npm@latest install --package-lock-only`. (2) The draft
+    suites (`test_drafts*.py`, `test_chat_draft_event.py`,
+    `test_regenerate_resume.py`) are pytest-style with no `__main__` runner,
+    so the standalone loop only imports them, and CI lacked their imports.
+    CI's Tests step now installs `pyyaml httpx pytest fastapi python-docx`,
+    keeps the standalone loop, and adds `python -m pytest tests -q`. **Run
+    `python -m pytest tests` locally, not only the loop:** the loop passing
+    says nothing about those four files.
   - **Open:** Cursor's Ashby slug `cursor` has 404'd for 19 runs.
   - **Tracker:** pending in `docs/tracker-pending.md` (taskman refused the
     connection this session).
