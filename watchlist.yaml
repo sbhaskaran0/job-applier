@@ -333,3 +333,990 @@ companies:
   - name: Doordashusa
     ats: greenhouse
     slug: doordashusa
+  - name: Bvnk
+    ats: greenhouse
+    slug: bvnk
+  - name: Medallionakafirstlayerai
+    ats: greenhouse
+    slug: medallionakafirstlayerai
+  - name: Deepintent
+    ats: greenhouse
+    slug: deepintent
+  # --- Adopted from discovery 2026-12-17: found on a VC board or YC ---
+  - name: reddit
+    ats: greenhouse
+    slug: reddit
+  - name: Glean
+    ats: greenhouse
+    slug: gleanwork
+  - name: Baseten
+    ats: ashby
+    slug: baseten
+  - name: Supabase
+    ats: ashby
+    slug: supabase
+  - name: Chainguard
+    ats: greenhouse
+    slug: chainguard
+  - name: Hightouch
+    ats: ashby
+    slug: hightouch-inc
+  - name: Revel
+    ats: ashby
+    slug: revel
+  - name: Superhuman
+    ats: ashby
+    slug: "Superhuman%20Platform%20Inc"
+  - name: Volta
+    ats: ashby
+    slug: volta
+  - name: Motive
+    ats: greenhouse
+    slug: gomotive
+  - name: ClickHouse
+    ats: ashby
+    slug: clickhouse
+  - name: Juniper Square
+    ats: ashby
+    slug: junipersquare
+  - name: NODA AI
+    ats: ashby
+    slug: noda-ai
+  - name: Socure
+    ats: ashby
+    slug: socure
+  - name: Vannevar Labs
+    ats: greenhouse
+    slug: vannevarlabs
+  - name: Shield AI
+    ats: ashby
+    slug: shield
+  - name: Solace
+    ats: ashby
+    slug: solace
+  - name: Assort Health
+    ats: ashby
+    slug: assorthealth
+  - name: Fireworks AI
+    ats: ashby
+    slug: fireworks
+  - name: Lyra Health
+    ats: lever
+    slug: lyrahealth
+  - name: Maven Clinic
+    ats: greenhouse
+    slug: mavenclinic
+  - name: Pindrop Security
+    ats: greenhouse
+    slug: pindropsecurity
+  - name: Runlayer
+    ats: ashby
+    slug: runlayer
+  - name: Aledade
+    ats: lever
+    slug: aledade
+  - name: ARQ
+    ats: ashby
+    slug: ARQ
+  - name: Cogent Security
+    ats: ashby
+    slug: cogent-security
+  - name: Armada
+    ats: greenhouse
+    slug: armada
+  - name: Dataminr
+    ats: workday
+    slug: "dataminr:wd12:Dataminr"
+  - name: Distru
+    ats: lever
+    slug: distru
+  - name: Flagler Health
+    ats: ashby
+    slug: flaglerhealth
+  - name: Hex Technologies
+    ats: ashby
+    slug: hex
+  - name: Meter
+    ats: ashby
+    slug: meter
+  - name: Osmo
+    ats: ashby
+    slug: osmo
+  - name: Pivotal Health
+    ats: ashby
+    slug: pivotal-health
+  - name: Ethos Life
+    ats: greenhouse
+    slug: ethoslife
+  - name: Grafana Labs
+    ats: greenhouse
+    slug: grafanalabs
+  - name: Arctic Wolf Networks
+    ats: workday
+    slug: "arcticwolf:wd1:External"
+  - name: MaintainX
+    ats: ashby
+    slug: maintainx
+  - name: Rain
+    ats: ashby
+    slug: rain
+  - name: Tripledot Studios
+    ats: greenhouse
+    slug: tripledotstudios
+  - name: BetterUp
+    ats: ashby
+    slug: betterup
+  - name: Commure
+    ats: ashby
+    slug: Commure
+  - name: Prosper AI
+    ats: ashby
+    slug: prosper-ai
+  - name: Sixfold
+    ats: greenhouse
+    slug: sixfold
+  - name: 1Password
+    ats: ashby
+    slug: "1password"
+  - name: ADDI
+    ats: ashby
+    slug: addi
+  - name: AKASA
+    ats: ashby
+    slug: akasa
+  - name: AiPrise
+    ats: ashby
+    slug: aiprise
+  - name: Aurora Innovation
+    ats: ashby
+    slug: aurora-operations-inc
+  - name: Axion
+    ats: ashby
+    slug: axion
+  - name: CaptivateIQ
+    ats: lever
+    slug: captivateiq
+  - name: FourKites
+    ats: greenhouse
+    slug: fourkites
+  - name: Lithic
+    ats: greenhouse
+    slug: lithic
+  - name: Luxury Presence
+    ats: lever
+    slug: luxurypresence
+  - name: Mecka AI
+    ats: ashby
+    slug: mecka.ai
+  - name: Nash
+    ats: ashby
+    slug: Nash
+  - name: Netlify
+    ats: greenhouse
+    slug: netlify
+  - name: Numeral
+    ats: ashby
+    slug: numeral
+  - name: Pomelo Care
+    ats: ashby
+    slug: pomelo-care
+  - name: Prosper Marketplace
+    ats: lever
+    slug: prosper
+  - name: Render
+    ats: ashby
+    slug: render
+  - name: Tailor
+    ats: ashby
+    slug: tailor
+  - name: Verse Medical
+    ats: ashby
+    slug: versemedical
+  - name: Vetcove
+    ats: ashby
+    slug: vetcove
+  - name: Adaptive Innovations
+    ats: ashby
+    slug: adaptive-innovations
+  - name: Anrok
+    ats: ashby
+    slug: anrok
+  - name: Ashby
+    ats: ashby
+    slug: ashby
+  - name: Astronomer
+    ats: ashby
+    slug: astronomer
+  - name: Ava Labs
+    ats: ashby
+    slug: ava-labs
+  - name: Belvo
+    ats: ashby
+    slug: belvo
+  - name: Brigit
+    ats: ashby
+    slug: brigit
+  - name: C1
+    ats: ashby
+    slug: C1
+  - name: CertiK
+    ats: lever
+    slug: certik
+  - name: Clipboard Health
+    ats: ashby
+    slug: clipboard
+  - name: Crucibl
+    ats: ashby
+    slug: crucibl
+  - name: Curri
+    ats: ashby
+    slug: curri
+  - name: Databook
+    ats: ashby
+    slug: databook
+  - name: DatologyAI
+    ats: ashby
+    slug: DatologyAI
+  - name: Descript
+    ats: greenhouse
+    slug: descript
+  - name: Duffel
+    ats: ashby
+    slug: duffel
+  - name: Enode
+    ats: ashby
+    slug: enode
+  - name: Fathom
+    ats: ashby
+    slug: fathom
+  - name: Firecrawl
+    ats: ashby
+    slug: firecrawl
+  - name: FlutterFlow
+    ats: ashby
+    slug: flutterflow
+  - name: Freenome
+    ats: greenhouse
+    slug: freenome
+  - name: Genesis Molecular AI
+    ats: ashby
+    slug: genesis-molecular-ai
+  - name: Gensyn
+    ats: greenhouse
+    slug: gensyn
+  - name: GlossGenius
+    ats: ashby
+    slug: geniusai
+  - name: Halcyon
+    ats: greenhouse
+    slug: halcyon
+  - name: Human Interest
+    ats: greenhouse
+    slug: humaninterest
+  - name: Kickstarter
+    ats: greenhouse
+    slug: kickstarter
+  - name: Kindred
+    ats: ashby
+    slug: kindred
+  - name: Lightspark
+    ats: ashby
+    slug: lightspark
+  - name: Lilt
+    ats: ashby
+    slug: lilt-corporate
+  - name: Lumos
+    ats: ashby
+    slug: lumos
+  - name: Magic Eden
+    ats: ashby
+    slug: magiceden
+  - name: ManyChat
+    ats: ashby
+    slug: manychat
+  - name: Materialize
+    ats: ashby
+    slug: materialize
+  - name: Matter Labs
+    ats: ashby
+    slug: matter-labs
+  - name: Midstream Health
+    ats: ashby
+    slug: midstream
+  - name: Morpho Labs
+    ats: ashby
+    slug: morpho
+  - name: Nectar Social
+    ats: ashby
+    slug: nectar
+  - name: Nomic
+    ats: ashby
+    slug: nomic.foundation
+  - name: Norm Ai
+    ats: ashby
+    slug: norm
+  - name: Omada Health
+    ats: greenhouse
+    slug: omadahealth
+  - name: Oneleet
+    ats: ashby
+    slug: oneleet
+  - name: Ontic
+    ats: ashby
+    slug: Ontic
+  - name: OpenRouter
+    ats: ashby
+    slug: openrouter
+  - name: Patch
+    ats: ashby
+    slug: patch.io
+  - name: Pika
+    ats: ashby
+    slug: pika
+  - name: Plenful
+    ats: ashby
+    slug: plenful
+  - name: Pluralis Research
+    ats: ashby
+    slug: pluralis-research
+  - name: PostHog
+    ats: ashby
+    slug: posthog
+  - name: Prolific
+    ats: greenhouse
+    slug: prolific
+  - name: Protege
+    ats: ashby
+    slug: protege
+  - name: Ready
+    ats: ashby
+    slug: ready
+  - name: RevenueCat
+    ats: ashby
+    slug: revenuecat
+  - name: Sardine
+    ats: ashby
+    slug: sardine
+  - name: Semgrep
+    ats: ashby
+    slug: semgrep
+  - name: SigNoz
+    ats: ashby
+    slug: signoz
+  - name: Signifyd
+    ats: greenhouse
+    slug: signifyd95
+  - name: Stable
+    ats: ashby
+    slug: stable
+  - name: Strava
+    ats: ashby
+    slug: strava
+  - name: Talkiatry
+    ats: ashby
+    slug: talkiatry
+  - name: Tavus
+    ats: ashby
+    slug: tavus
+  - name: Thoropass
+    ats: greenhouse
+    slug: thoropass
+  - name: Valence
+    ats: ashby
+    slug: jobs-valence
+  - name: Vapi
+    ats: ashby
+    slug: vapi
+  - name: Vector
+    ats: ashby
+    slug: vector
+  - name: Viz.ai
+    ats: ashby
+    slug: Viz.ai
+  - name: Wealth
+    ats: ashby
+    slug: wealth-com
+  - name: WireScreen
+    ats: ashby
+    slug: wirescreen
+  - name: Wrapbook
+    ats: ashby
+    slug: wrapbook
+  - name: Zafran Security
+    ats: ashby
+    slug: zafran-security
+  - name: evermore
+    ats: ashby
+    slug: evermore
+  - name: ngrok
+    ats: greenhouse
+    slug: ngrokinc
+  - name: voize
+    ats: ashby
+    slug: voize
+  # --- Adopted from discovery 2026-12-17: qualified in July 2026, no qualifying role on the December re-probe ---
+  - name: Alchemy
+    ats: ashby
+    slug: alchemy
+  - name: Homebase
+    ats: ashby
+    slug: homebase
+  - name: Mysten Labs
+    ats: ashby
+    slug: mystenlabs
+  - name: Triomics
+    ats: ashby
+    slug: triomics
+  - name: "Weekend (fmr. Volley)"
+    ats: ashby
+    slug: weekend
+  # --- Adopted from discovery 2026-12-17: found on a published ATS slug list only (no VC/YC signal) ---
+  - name: Bjak
+    ats: ashby
+    slug: bjakcareer
+  - name: Horizon3 AI
+    ats: ashby
+    slug: horizon3ai
+  - name: Airwallex
+    ats: ashby
+    slug: airwallex
+  - name: MeridianLink
+    ats: ashby
+    slug: meridianlink
+  - name: Marqeta
+    ats: ashby
+    slug: marqeta-inc
+  - name: Duet
+    ats: ashby
+    slug: duet
+  - name: Mudflap
+    ats: ashby
+    slug: mudflap
+  - name: Lambda
+    ats: ashby
+    slug: lambda
+  - name: Thyme Care
+    ats: ashby
+    slug: thyme-care
+  - name: Ellipsis Health
+    ats: ashby
+    slug: ellipsis-health
+  - name: Teamworks
+    ats: ashby
+    slug: teamworks
+  - name: Abby Care
+    ats: ashby
+    slug: abby-care
+  - name: Brain Co.
+    ats: ashby
+    slug: brainco
+  - name: OnePay
+    ats: ashby
+    slug: oneapp
+  - name: SKR Reisen GmbH
+    ats: ashby
+    slug: skr-reisen
+  - name: Tremendous
+    ats: ashby
+    slug: tremendous
+  - name: January
+    ats: ashby
+    slug: january
+  - name: Jobber
+    ats: ashby
+    slug: jobber
+  - name: NerdWallet
+    ats: ashby
+    slug: nerdwallet
+  - name: BusPatrol
+    ats: ashby
+    slug: buspatrol
+  - name: Hopper
+    ats: ashby
+    slug: hopper
+  - name: Outmarket AI
+    ats: ashby
+    slug: outmarket
+  - name: ShiftKey
+    ats: ashby
+    slug: shiftkey
+  - name: 1mind
+    ats: ashby
+    slug: "1mind"
+  - name: Amplify
+    ats: ashby
+    slug: amplify
+  - name: Campus
+    ats: ashby
+    slug: campus
+  - name: Code Metal
+    ats: ashby
+    slug: code-metal
+  - name: Hang
+    ats: ashby
+    slug: hang
+  - name: Harmonic
+    ats: ashby
+    slug: harmonic-ai
+  - name: Junction
+    ats: ashby
+    slug: junction
+  - name: Kontakt.io
+    ats: ashby
+    slug: kontakt
+  - name: Lead
+    ats: ashby
+    slug: leadbank
+  - name: LiveKit
+    ats: ashby
+    slug: livekit
+  - name: MGT Insurance
+    ats: ashby
+    slug: mgtinsurance
+  - name: Onebrief
+    ats: ashby
+    slug: onebrief
+  - name: Plasmidsaurus
+    ats: ashby
+    slug: plasmidsaurus
+  - name: Plaud
+    ats: ashby
+    slug: plaud
+  - name: Raspberry AI
+    ats: ashby
+    slug: raspberry
+  - name: Reacher
+    ats: ashby
+    slug: reacher
+  - name: Sunrise Robotics Corporation
+    ats: ashby
+    slug: sunrise
+  - name: Surge AI
+    ats: ashby
+    slug: surge-ai
+  - name: Vinci
+    ats: ashby
+    slug: vinci
+  - name: Welltech
+    ats: ashby
+    slug: welltech
+  - name: Clera
+    ats: ashby
+    slug: clera
+  - name: Arrive
+    ats: ashby
+    slug: arrive
+  - name: Bestow
+    ats: ashby
+    slug: bestow
+  - name: Chainalysis
+    ats: ashby
+    slug: chainalysis-careers
+  - name: CreatorIQ
+    ats: ashby
+    slug: creatoriq
+  - name: Mento
+    ats: ashby
+    slug: mento
+  - name: Mural
+    ats: ashby
+    slug: mural
+  - name: Vocca
+    ats: ashby
+    slug: vocca
+  - name: adjoe
+    ats: ashby
+    slug: adjoe
+  - name: Brandlight
+    ats: ashby
+    slug: brandlight
+  - name: CivilGrid
+    ats: ashby
+    slug: civilgrid
+  - name: CodeRabbit
+    ats: ashby
+    slug: coderabbit
+  - name: Dandy
+    ats: ashby
+    slug: dandy
+  - name: Delinea
+    ats: ashby
+    slug: delinea
+  - name: Eye Security
+    ats: ashby
+    slug: eye-security
+  - name: First Resonance
+    ats: ashby
+    slug: first-resonance
+  - name: Hubs.is
+    ats: ashby
+    slug: hubs.is
+  - name: Kiddom
+    ats: ashby
+    slug: kiddom
+  - name: Owner.com
+    ats: ashby
+    slug: owner
+  - name: PHIL
+    ats: ashby
+    slug: phil
+  - name: Reevo
+    ats: ashby
+    slug: reevo
+  - name: Rentana
+    ats: ashby
+    slug: rentana-io
+  - name: Rowan Digital Infrastructure
+    ats: ashby
+    slug: rowan
+  - name: SOVRA
+    ats: ashby
+    slug: sovra
+  - name: SiteMinder
+    ats: ashby
+    slug: siteminder
+  - name: Tarro
+    ats: ashby
+    slug: tarro
+  - name: The Voleon Group
+    ats: ashby
+    slug: voleon
+  - name: Veho
+    ats: ashby
+    slug: veho-tech-inc
+  - name: Zeal Network
+    ats: ashby
+    slug: zeal-network
+  - name: 0x
+    ats: ashby
+    slug: "0x"
+  - name: "3E"
+    ats: ashby
+    slug: "3e"
+  - name: 4M
+    ats: ashby
+    slug: "4m"
+  - name: 8Fleet Inc.
+    ats: ashby
+    slug: "8fleet-inc"
+  - name: 9amHealth
+    ats: ashby
+    slug: join9am
+  - name: AI Digest
+    ats: ashby
+    slug: aidigest
+  - name: Adonis
+    ats: ashby
+    slug: adonis
+  - name: AeroVect
+    ats: ashby
+    slug: aerovect
+  - name: Aligned
+    ats: ashby
+    slug: aligned
+  - name: Alpha Life Sciences
+    ats: ashby
+    slug: alphalifesci
+  - name: Alternative Payments
+    ats: ashby
+    slug: alternativepayments
+  - name: Atlas Privacy
+    ats: ashby
+    slug: atlas-privacy
+  - name: Augment
+    ats: ashby
+    slug: go-augment
+  - name: Authorium
+    ats: ashby
+    slug: authorium
+  - name: Blockstream
+    ats: ashby
+    slug: blockstream
+  - name: Buildout
+    ats: ashby
+    slug: buildout
+  - name: Canals
+    ats: ashby
+    slug: canals
+  - name: Casper Studios
+    ats: ashby
+    slug: casperstudios
+  - name: CertifyOS
+    ats: ashby
+    slug: certifyos
+  - name: Change.org
+    ats: ashby
+    slug: change
+  - name: Chariot Claims
+    ats: ashby
+    slug: chariotclaims
+  - name: ClarityPay
+    ats: ashby
+    slug: claritypay
+  - name: Clarium
+    ats: ashby
+    slug: clarium
+  - name: Clasp
+    ats: ashby
+    slug: clasp-group
+  - name: DailyPay
+    ats: ashby
+    slug: dailypay
+  - name: Darkroom
+    ats: ashby
+    slug: darkroom
+  - name: Dave
+    ats: ashby
+    slug: dave
+  - name: Develop Health
+    ats: ashby
+    slug: develop-health
+  - name: Elorian
+    ats: ashby
+    slug: elorian-ai-inc
+  - name: Eneba
+    ats: ashby
+    slug: eneba
+  - name: Exponential Security Labs
+    ats: ashby
+    slug: exponential
+  - name: Faros
+    ats: ashby
+    slug: faros-ai
+  - name: FinAgra
+    ats: ashby
+    slug: finagra
+  - name: Firsthand
+    ats: ashby
+    slug: firsthand
+  - name: Flossy
+    ats: ashby
+    slug: flossy
+  - name: Focused
+    ats: ashby
+    slug: focused
+  - name: GigSafe
+    ats: ashby
+    slug: gigsafe
+  - name: Gismart
+    ats: ashby
+    slug: gismart
+  - name: GoodParty.org
+    ats: ashby
+    slug: goodparty
+  - name: Gravie
+    ats: ashby
+    slug: gravie
+  - name: Grid
+    ats: ashby
+    slug: gridverify
+  - name: Helicon
+    ats: ashby
+    slug: helicon
+  - name: Higharc
+    ats: ashby
+    slug: higharc
+  - name: Hipp Health
+    ats: ashby
+    slug: hipp
+  - name: HomeVision
+    ats: ashby
+    slug: homevision
+  - name: Homera Health
+    ats: ashby
+    slug: homera-health
+  - name: Jane
+    ats: ashby
+    slug: jane
+  - name: Jua
+    ats: ashby
+    slug: jua
+  - name: KIMARU Talent
+    ats: ashby
+    slug: kimarutalent
+  - name: Kiwi.com
+    ats: ashby
+    slug: kiwi-com
+  - name: Kovo
+    ats: ashby
+    slug: kovo
+  - name: Latitude
+    ats: ashby
+    slug: latitude-global
+  - name: Leap
+    ats: ashby
+    slug: leap
+  - name: Legal 500
+    ats: ashby
+    slug: legal-500
+  - name: LightTable AI
+    ats: ashby
+    slug: lighttable
+  - name: "Limelight Steel, Inc."
+    ats: ashby
+    slug: limelight-steel
+  - name: Liquid AI
+    ats: ashby
+    slug: liquid-ai
+  - name: Loancrate
+    ats: ashby
+    slug: loancrate
+  - name: Lumin Digital
+    ats: ashby
+    slug: lumin-digital
+  - name: Luminary
+    ats: ashby
+    slug: luminary
+  - name: Mapbox
+    ats: ashby
+    slug: mapbox
+  - name: MatX
+    ats: ashby
+    slug: matx
+  - name: "Maximus Health, Inc."
+    ats: ashby
+    slug: maximustribe
+  - name: Midjourney
+    ats: ashby
+    slug: midjourney
+  - name: NetBox Labs
+    ats: ashby
+    slug: netboxlabs
+  - name: Nevis Wealth
+    ats: ashby
+    slug: nevis
+  - name: Notable
+    ats: ashby
+    slug: notable
+  - name: Novellia
+    ats: ashby
+    slug: novellia
+  - name: Novo
+    ats: ashby
+    slug: novo
+  - name: Oath
+    ats: ashby
+    slug: oath
+  - name: Obviant
+    ats: ashby
+    slug: obviant
+  - name: OpenAI Deployment Company
+    ats: ashby
+    slug: openai-deployment-company
+  - name: Openly
+    ats: ashby
+    slug: openly
+  - name: Oscilar
+    ats: ashby
+    slug: oscilar
+  - name: Passage Health
+    ats: ashby
+    slug: passagehealth
+  - name: Perchwell
+    ats: ashby
+    slug: perchwell
+  - name: Planera
+    ats: ashby
+    slug: planera
+  - name: Protegrity
+    ats: ashby
+    slug: protegrity
+  - name: Provenir Inc
+    ats: ashby
+    slug: provenirinc
+  - name: "Read AI, Inc."
+    ats: ashby
+    slug: read-ai
+  - name: Ruby Labs
+    ats: ashby
+    slug: ruby-labs
+  - name: SPAN
+    ats: ashby
+    slug: span
+  - name: Sage AI Labs
+    ats: ashby
+    slug: sagelabs.ai
+  - name: Sage Care Inc
+    ats: ashby
+    slug: sagecare
+  - name: Salma Health
+    ats: ashby
+    slug: salma-health
+  - name: Saris AI
+    ats: ashby
+    slug: saris-ai
+  - name: Serve Robotics
+    ats: ashby
+    slug: serverobotics
+  - name: Skimmer
+    ats: ashby
+    slug: skimmer
+  - name: Sound Ventures
+    ats: ashby
+    slug: sound-ventures
+  - name: South Geeks
+    ats: ashby
+    slug: southgeeks
+  - name: StackAI
+    ats: ashby
+    slug: stack-ai
+  - name: Stellic
+    ats: ashby
+    slug: stellic
+  - name: Surfshark
+    ats: ashby
+    slug: surfshark
+  - name: Taxwire
+    ats: ashby
+    slug: taxwire
+  - name: The Global Talent Co.
+    ats: ashby
+    slug: the-global-talent-co
+  - name: Tideline RCM
+    ats: ashby
+    slug: integratedhealth
+  - name: Timely
+    ats: ashby
+    slug: timely
+  - name: TriEdge Investments
+    ats: ashby
+    slug: triedge-investments
+  - name: Troveo AI
+    ats: ashby
+    slug: troveo
+  - name: Trust Wallet
+    ats: ashby
+    slug: trust-wallet
+  - name: Trustly
+    ats: ashby
+    slug: trustly
+  - name: UniCourt Inc
+    ats: ashby
+    slug: unicourt
+  - name: Vanilla Technologies
+    ats: ashby
+    slug: vanilla
+  - name: Verlo
+    ats: ashby
+    slug: verlo
+  - name: Vivun Inc.
+    ats: ashby
+    slug: vivun
+  - name: Whippy
+    ats: ashby
+    slug: whippy
+  - name: WorkWhile
+    ats: ashby
+    slug: workwhilejobs
+  - name: Workshop
+    ats: ashby
+    slug: workshop-hiring
+  - name: Wynd Labs
+    ats: ashby
+    slug: wynd-labs
+  - name: Zello
+    ats: ashby
+    slug: zello
+  - name: plancraft
+    ats: ashby
+    slug: plancraft

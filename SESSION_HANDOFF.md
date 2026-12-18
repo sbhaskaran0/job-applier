@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-11-27.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-15.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -9,7 +9,7 @@ code until Claude Code restarts.
 ## What this project is
 An AI job-application agent that runs **inside Claude Code**. Claude is the
 reasoner; a local **MCP server** (`job-applier`, Python, stdio, `.mcp.json` →
-`python -m src.mcp_server`, **44 tools**) provides a live Playwright browser +
+`python -m src.mcp_server`, **50 tools**) provides a live Playwright browser +
 the user's data. **No LLM API key** in the core flow. Skills:
 - **`/find-jobs <query>`** — roles across a curated 80-company watchlist
   (public Greenhouse/Lever/Ashby APIs, **+ Workday boards as of M0, 2026-09-09**),
@@ -98,13 +98,14 @@ aliases, JS-only dropzones).
   step exercises. `src/config.py` serves the old constant
   names (`config.HISTORY_PATH` etc.) lazily via module `__getattr__`, so call
   sites didn't change; JSON saves are atomic (temp + `os.replace`);
-  `resume.txt` regeneration is mtime-guarded. Shared at repo root:
+  `resume.txt` is the master copy and is never regenerated from the PDF once
+  it exists (2026-11-26). Shared at repo root:
   `watchlist.yaml`, `location_aliases.yaml`, `discovery.yaml`,
   `data/postings.db`, digests. New-user onboarding: copy tracked
   `profiles/_template/`; legacy checkouts: `scripts/migrate_profile.py`.
   Multi-user roadmap (GCP data plane, auth, onboarding UI, per-user filtered
   postings): `docs/backlog-multiuser.md`.
-- `src/mcp_server.py` — **44 MCP tools** as of 2026-11-13 (2026-11-13 added read-only `list_workday_accounts`; 2026-10 added `lint_text`, `fill_credential`, `fill_repeating_section`, `start_application`, `authenticate`, `open_verification_link`, `clear_auth_ledger`, and a `target` arg on `upload_resume`; mcp SDK 2.x `MCPServer`, migrated from
+- `src/mcp_server.py` — **50 MCP tools** as of 2026-11-26, committed 2026-12-17 (that session added `create_draft`, `get_draft`, `propose_revision`, `list_drafts`, `find_exact_answer`, `regenerate_base_resume`). Was 44 as of 2026-11-13 (2026-11-13 added read-only `list_workday_accounts`; 2026-10 added `lint_text`, `fill_credential`, `fill_repeating_section`, `start_application`, `authenticate`, `open_verification_link`, `clear_auth_ledger`, and a `target` arg on `upload_resume`; mcp SDK 2.x `MCPServer`, migrated from
   `FastMCP` 2026-09-08 — same `@mcp.tool()`/`mcp.run()` surface, only the
   import + constructor changed); thin wrappers. `get_profile_paths`
   returns the active profile's resolved dirs (skills call it instead of
@@ -307,8 +308,16 @@ aliases, JS-only dropzones).
   `--concurrency`, `--limit`.
 - `src/providers/discovery.py` — startup-discovery sources: `yc_candidates`
   (yc-oss directory, hiring/team-size filtered), `consider_candidates` (Consider
-  VC board pager, applyUrl→ats/slug), `gather_candidates` (dedupe by board),
-  `probe_candidate` (fetch + count baseline; guess-probes YC slug variants),
+  VC board pager, applyUrl→ats/slug; **2026-12-15:** session handshake before
+  the search POST, raises `ConsiderError` on an unreadable board; a timeout
+  after page 0 retries twice then keeps what was read), `gather_candidates`
+  (sources run together, Consider boards one at a time behind a semaphore
+  because the shared backend answers HTTP 405 to parallel readers; merged in
+  YC, Consider, slug-list order so VC attribution wins; dedupe by board,
+  case-insensitive slug),
+  `probe_candidate` (fetch + count baseline; guess-probes YC slug variants;
+  429/5xx/timeout recorded as `error` and retried next run, not `dead`; a
+  per-ATS breaker stops after 25 transient failures in a row),
   `board_url` (gained a Workday arm, `workday.board_url(slug)`).
 - `tests/test_workday_sourcing.py`, `tests/test_refresh_removals.py`
   (**new, M0**) — standalone suites (no pytest needed to matter for CI; each
@@ -317,10 +326,19 @@ aliases, JS-only dropzones).
   that an `incomplete` (truncated) Workday fetch skips the store's removal
   pass without being logged as a board failure. CI's tests job now installs
   `httpx` alongside `pyyaml` for these.
+- `src/providers/sluglists.py` (**new 2026-12-15**) — published ATS slug
+  lists as a discovery source: `fetch_slug_list` (https only, streamed, 8 MB
+  cap), `parse_slug_list` (csv or json, row cap, strict one-path-segment slug
+  pattern, Workday slug taken from the row URL), source key prefix
+  `sluglist:`. Downloaded rows are untrusted input; nothing from them is
+  executed or used as a path. Tests: `tests/test_slug_lists.py`.
 - `src/discover.py` — `python -m src.discover`: LLM-free discovery run.
   Enumerate → incremental+budgeted select (exact Consider first, then YC; skip
-  fresh) → probe concurrently → upsert ledger → `data/discovery-latest.md`.
-  Config: `discovery.yaml`.
+  fresh; listed boards on their own `max_list_probes_per_run` budget,
+  never-probed first) → probe concurrently → upsert ledger →
+  `data/discovery-latest.md` (watchlist membership decided when the report is
+  written; table capped at `report_max_rows`; source yield and source errors
+  sections). Config: `discovery.yaml`.
 - `src/refresh.py` — `python -m src.refresh`: headless LLM-free ingest → digest
   `data/digest-latest.md` (new baseline-passing roles, boards dark ≥3 runs,
   per-company yield). Scheduled daily 09:00 via Task Scheduler ("JobApplier
@@ -413,6 +431,131 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-15 session — sourcing research, Postings grouped by employer,
+  VC-board discovery repaired, slug-list discovery source, Workday slow lane
+  measured and parked.** Nothing committed; no MCP tool changed.
+  - **Research:** `docs/sourcing-research-2026-12.md` ranks what to build
+    next. Biggest lever: published ATS slug lists (kalil0321/ats-scrapers and
+    others, 4k-7k boards per ATS). A random 150-board sample per ATS through
+    `store.count_board_baseline` scaled to roughly 400 Ashby + 240 Greenhouse
+    boards with a qualifying role, against 60 employers in the feed today.
+    Search-engine queries are a paid top-up only (Google CSE closed to new
+    users, Bing API retired); best use is a weekly Lever sweep on Brave.
+  - **Consider fix:** the boards now answer `412 INVALID_CSRF` to a bare
+    search POST, and `consider_candidates` had been returning `[]` silently.
+    It now does a session handshake (`_consider_handshake`: GET `/jobs`,
+    cookies + `x-csrf-token`), reads the board id from the page (`fixedBoard`),
+    renews once on a mid-run 412, and raises `ConsiderError` when a board
+    cannot be read so `gather_candidates` records a source error.
+    `tests/test_consider_handshake.py` (7 cases, MockTransport). `discovery.yaml`
+    went from 2 to 18 Consider boards, each read live with this code.
+    **Read them one at a time:** all 18 at once got 7 boards refused with HTTP
+    405, three at a time got 8 refused; `_CONSIDER_CONCURRENCY = 1`
+    (`limits.consider_concurrency` overrides).
+  - **Slug-list source (built):** `src/providers/sluglists.py` +
+    `slug_lists:` in `discovery.yaml` (kalil0321 Ashby/Greenhouse/Lever on,
+    Workday off). Separate budget `max_list_probes_per_run: 500`, idle
+    interval `list_reprobe_idle_days: 90`, report cap `report_max_rows: 150`.
+    Two live runs probed 2,000 listed Ashby boards: 1,944 live, 184 with a
+    qualifying role (9.2%). Report now: 326 proposals not on the watchlist
+    (142 VC/YC, 184 list-only). About 10,600 listed boards still queued (~22
+    runs). Greenhouse/Lever list probing, the JSON format, the breaker and
+    the 90-day interval are verified by tests only (`tests/test_slug_lists.py`,
+    24 cases). The report no longer proposes companies already on the
+    watchlist. A run takes 12-19 minutes.
+  - **Postings page:** roles group by employer by default (collapsible
+    headers with role/new/applied/selected counts, per-employer select-all,
+    employer sort A-Z / most roles / newest, "All roles" flat view, choice
+    kept in localStorage keys `applyer-postings-view` and
+    `applyer-postings-group-sort`); an Employer filter sits next to Job title;
+    an employer whose board failed 3+ refreshes in a row gets a NOT RE-CHECKED
+    tag, fed by `companies_failed[].consecutive` from `/api/postings`
+    (`App.tsx` `failingBoards`). Checked in a headless browser against the
+    live store.
+  - **Open: Workday boards dark since 2026-11-16; slow lane ruled out.** 15
+    of 20 fail every run with `http_429`, a Cloudflare managed challenge.
+    Measured politely (10 s spacing, long quiet periods) the Cloudflare hosts
+    pass about one request per 8 minutes with no burst; detail GETs and the
+    sitemap are challenged too. A family-scoped pass needs 150-250 list
+    requests, so a paced lane cannot work. Capital One, Salesforce and
+    Expedia are not behind Cloudflare; small Cloudflare boards (Etsy, Disney)
+    sometimes finish inside the refresh's burst. The lane was built and then
+    backed out; it is parked in `docs/parked/workday-slow-lane/` (patch, 49
+    tests, request log; `git apply --check` passes on this tree). Its default
+    family keywords drop real matches (all 20 of Expedia's title-matched
+    roles sit under "Technology Group"). `_list_page` still has no retry or
+    pacing. Removal is frozen while a board fails, so 13,101 Workday rows are
+    still active (7,881 on Cloudflare boards) and 22 of 231 feed roles are
+    unverified. `searchText` is fuzzy, so it does not shrink the fetch.
+    Options are in the research doc; the user has not chosen one.
+  - **Database note:** while the lane was in progress a discovery run
+    imported its `src/store.py` and migrated the live `data/postings.db` to
+    schema v6 (four empty columns). Restored the same day to v5 by dropping
+    those columns after a backup; row counts unchanged (56,215 postings, 186
+    runs), integrity check ok. If the patch is applied later its v6 migration
+    runs normally.
+  - **2026-12-17: all discovery proposals adopted** at the user's request.
+    `watchlist.yaml` went from 104 to 429 boards, appended in three commented
+    groups (VC/YC; qualified in July but not on the December re-probe;
+    slug-list only) so a group can be pruned later. Of the 331 quoted, one
+    (Temporal's old Greenhouse board) duplicated an employer already listed
+    and five returned 404 on the first refresh (Apollo.io, Hilbert, Lago,
+    Regrello, SKELAR) and were taken back out. Arctic Wolf Networks is a
+    Workday board behind Cloudflare and failed with `http_429`; left in.
+    Refresh after the add: 24,715 scanned, 486 new qualifying roles; feed is
+    709 roles at 345 employers (was 231 at 60). To undo, delete the three
+    commented groups at the end of the file.
+  - **Open:** Cursor's Ashby slug `cursor` has 404'd for 19 runs.
+  - **Tracker:** pending in `docs/tracker-pending.md` (taskman refused the
+    connection this session).
+- **2026-11-26 session — document workspace (committed 2026-12-17).** Built
+  from `docs/handoff-document-workspace.md` in one session and left
+  uncommitted until 2026-12-17. Verified at the time: tests passed, `npm run
+  build` clean, a headless-browser smoke run against a throwaway profile, one
+  real live-edit call. Not run against a live batch.
+  - **Drafts core:** `src/drafts.py` owns every rule; one JSON file per draft
+    under the profile's `data/drafts/`. Saves carry `base_version` and a
+    stale save raises `DraftConflict` (HTTP 409), never last-write-wins. An
+    agent revision never overwrites a user edit: `propose_revision` parks it
+    as a pending change set when the user has edited since the agent's base
+    version. Status: blank → draft → approved; approved → draft only until
+    the agent has read the approval (`get_draft` marks it consumed);
+    superseded only by a newer draft of the same kind for the same job.
+    `approve()` lints server-side: hard failures block unless every failing
+    rule is overridden, and an answers draft blocks while an essay is empty
+    or a short field still needs the user. Approval materialises: a cover
+    letter is saved under `resumes/<slug>/`, answers go into the job's prep
+    sheet.
+  - **MCP tools (44 → 50):** `create_draft`, `get_draft`, `propose_revision`,
+    `list_drafts`, `find_exact_answer` (exact normalized-label match only;
+    the one history source for short and demographic fields),
+    `regenerate_base_resume`. `data.is_noise_entry` hides captured form
+    widgets from every history reader and refuses them on write;
+    `scripts/drop_history_noise.py` removes the 12 already on disk (dry run
+    by default; not applied, needs the user's OK).
+  - **Server:** `server/drafts_api.py` (drafts, lint, history, past cover
+    letters, context documents, resume master copy; 409 on a save conflict,
+    422 when approval is blocked) and `server/assist.py` (the sparkle live
+    edit: its own short-lived read-only Claude query per request, streamed
+    as server-sent events over POST, never the chat session).
+  - **UI:** draft cards in chat with a "to review" count on the Jobs nav
+    item (Up next / Continue removed); cover-letter and answers editors as
+    modals with a checks rail, versions dropdown and past-letters /
+    past-answers rails; revision review with per-paragraph Include switches;
+    batch review across jobs with per-job submit consent; new sidebar pages
+    **Documents** (context files, plus the Resume view) and **Answer
+    history** (read-only); Craft menus on postings and the JD modal.
+    Approval and change requests travel as chat messages `[approved] draft
+    <id> v<n>` / `[changes requested] draft <id> v<n>: ...`; batch consent as
+    `[batch consent] submit: ...; fill only: ...`.
+  - **Skills:** new `/craft` (empty drafts only: `template <url>`,
+    `cover-letter [url]`, `note [url]`) and `/regenerate-resume`;
+    `/apply-to-job`, `/apply-batch`, `/tailor-application` and the
+    `answer-crafter` agent now hand text over as drafts.
+  - **Resume master copy:** `resume.txt` is the source of truth; `open_job`
+    no longer re-extracts it from a newer PDF.
+  - **Test hygiene:** `tests/test_cover_letter_lint.py` had leaked files into
+    the real profile through config path pinning; fixed.
 - **2026-11-27 session — tailoring + a 3-job batch run; cover-letter ordering
   gap logged.** Tailored resume + letter for DoorDash (Product Strategy and
   Operations) and Stedi (Payer Strategy & Operations), then `/apply-batch` of
@@ -1049,6 +1192,19 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
      resume).
    - **Tracker filing:** done 2026-11-13 (stories JOB-79..JOB-93, epic "Hand-filed
      session work (2026-10 fixes)"); `docs/tracker-pending.md` now only says so.
+8. **Standalone deployment (evaluated 2026-12-15, nothing built).** Goal: an
+   installer for a small known group on any Windows laptop, each user on their
+   own Anthropic API key, personal data local, one shared postings feed. Full
+   evaluation and phased roadmap: `docs/standalone-deployment.md`. Stories are
+   listed, unfiled, in `docs/tracker-pending.md`. This replaces the cloud data
+   plane in `docs/backlog-multiuser.md` (item 3 above).
+   - **Do first, it affects this machine today:** the chat WebSocket
+     (`server/chat.py:172`) accepts connections from any web page, and the chat
+     agent runs with `bypassPermissions` and every built-in tool. Found by
+     reading the code; no exploit was run.
+   - **EEO answers do reach the model** (`resolve_fields` returns them as tool
+     results), so the README's "never synced or uploaded anywhere" overstates
+     it. The fix is planned, not made, and the README is unchanged.
 
 ## Proposed backlog (not built — bring back for approval)
 - **Workday apply: M1 BUILT 2026-10-03 (first live application completed
@@ -1115,9 +1271,11 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
   Fixed via `Set-ScheduledTask` (`-AllowStartIfOnBatteries
   -DontStopIfGoingOnBatteries -StartWhenAvailable`) + `New-ScheduledTaskAction`.
   Scheduled console is cp1252 — `src/refresh.py` prints ASCII only.
-- **`open_job` regenerates the profile's `resume.txt`** from `resume.pdf` when
-  the PDF is newer (mtime-guarded since M1) — still don't hand-edit txt while
-  a PDF exists.
+- **`open_job` no longer touches `resume.txt`** (2026-11-26). `resume.txt` is
+  the master copy, edited on the Documents → Resume view; `/regenerate-resume`
+  (`regenerate_base_resume`) rebuilds `resume.docx` + `resume.pdf` from it.
+  `config.sync_resume_text_from_pdf` now runs at onboarding only, when there
+  is a PDF and no `resume.txt`.
 - **Ashby:** may spam-reject a real submit ("flagged as possible spam") — see the
   manual-submission design choice; never trust `submitted` on Ashby without page
   text/email confirmation until JOB-24 is verified live. ~~Answered custom

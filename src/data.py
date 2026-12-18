@@ -127,6 +127,63 @@ def _tokens(text: str) -> set[str]:
     return set(_normalize(text).split())
 
 
+def label_key(text: str) -> str:
+    """The normalized-label KEY shared by prep sheets, answer drafts and exact
+    history matching: `_normalize` with whitespace runs collapsed (the prep
+    sheet contract in apply-batch). "Country*" and "Country" both key to
+    "country". Built on `_normalize`, never a second normaliser."""
+    return " ".join(_normalize(text).split())
+
+
+# Captured form CHROME, not answers: placeholder labels ("Start typing...",
+# "Search schools...", "Pick date..."), OTP digit boxes ("Security code",
+# "security input 3") and framework field keys with a bracketed GUID
+# ("cards[1d922656 131a ...][field0]"). On the real 201-row history.json these
+# are 12 rows. They must never be offered as a past answer: until they were
+# filtered, an exact-match lookup happily returned a one-digit security code.
+_NOISE_LABEL_RES = (
+    re.compile(r"(\.\.\.|…)\s*\**\s*$"),
+    re.compile(r"^\s*security\s+(code|input)(\s+\d+)?\s*\**\s*$", re.I),
+    re.compile(r"\[[0-9a-f]{8}[\s-][0-9a-f]{4}[\s-][0-9a-f]{4}", re.I),
+    re.compile(r"^\w+\[[^\]]*\]\[[^\]]*\]\s*$"),
+)
+
+
+def is_noise_label(label: str) -> bool:
+    return any(rx.search(label or "") for rx in _NOISE_LABEL_RES)
+
+
+def is_noise_entry(entry: dict) -> bool:
+    """True for a history row that is captured form chrome, not an answer."""
+    return is_noise_label((entry or {}).get("question", ""))
+
+
+def find_exact_answer(question: str) -> list[dict]:
+    """History entries whose normalized label EQUALS the question's (label
+    decoration like a trailing "*" is ignored), each with its `alternates`.
+    Short answers only (<= SHORT_ANSWER_CHARS) and never noise rows. A near
+    miss is never returned: "...require visa sponsorship?" does not match a
+    saved "...without visa sponsorship..." answer. This is the ONLY history
+    lookup short/demographic fields may reuse from."""
+    key = label_key(question)
+    if not key:
+        return []
+    out = []
+    for e in config.load_history():
+        if not isinstance(e, dict) or is_noise_entry(e):
+            continue
+        answer = e.get("answer", "") or ""
+        if not answer or len(answer) > SHORT_ANSWER_CHARS:
+            continue
+        if label_key(e.get("question", "")) != key:
+            continue
+        out.append({"question": e.get("question", ""), "answer": answer,
+                    "scope": e.get("scope") or "conditional",
+                    "company": e.get("company", ""), "date": e.get("date", ""),
+                    "alternates": list(e.get("alternates") or [])})
+    return out
+
+
 def role_key(company: str, title: str) -> tuple:
     """The identity of a ROLE — the single key both sides of "have I already
     applied to this posting?" must agree on.
@@ -278,7 +335,8 @@ def search_history(question: str, top_k: int = 5) -> list[dict]:
     Rows carry the entry's reuse metadata (scope/company/date); an entry with
     no recorded scope is treated as "conditional" so it never auto-fills."""
     history = config.load_history()
-    scored = [_history_row(e, question) for e in history]
+    scored = [_history_row(e, question) for e in history
+              if isinstance(e, dict) and not is_noise_entry(e)]
     scored.sort(key=lambda x: x["score"], reverse=True)
     return scored[:top_k]
 
@@ -383,6 +441,10 @@ def save_answer(question: str, answer: str, scope: str = "evergreen",
     if _is_secret_label(question):
         return {"status": "error",
                 "error": "refusing to save a password/secret answer"}
+    if is_noise_label(question):
+        return {"status": "error",
+                "error": "refusing to save form chrome (placeholder / "
+                         "security-code / GUID label), not an answer"}
     history = config.load_history()
     status = _upsert_answer(history, question, answer, scope, company,
                             keep_existing_scope=False)
@@ -439,6 +501,8 @@ def capture_submission(fields: list[dict], company: str = "",
             continue
         if f.get("sensitive") or kind == "password" or _is_secret_label(label):
             continue  # secrets: never into history or the applications log
+        if is_noise_label(label):
+            continue  # form chrome (OTP boxes, placeholders), not an answer
         if kind in ("radio", "checkbox"):
             if value != "checked":
                 continue

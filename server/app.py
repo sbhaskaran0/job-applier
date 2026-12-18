@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import chat, data_api
+from . import assist, chat, data_api, drafts_api
 
 app = FastAPI(title="Applyer — Job Applier web wrapper")
 
@@ -25,6 +25,8 @@ app.add_middleware(
 )
 
 app.include_router(data_api.router)
+app.include_router(drafts_api.router)
+app.include_router(assist.router)
 
 
 @app.websocket("/ws/chat")

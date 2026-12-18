@@ -8,6 +8,9 @@ Messages the UI receives:
     {"type": "ready"}                       session connected
     {"type": "agent_text", "text": ...}     an assistant text block
     {"type": "tool", "name", "detail"}      a tool call started (run-card step)
+    {"type": "draft", "draft_id", "event"}  create_draft / propose_revision
+                                            returned (event "created" |
+                                            "revised"); ids only, never text
     {"type": "done", "ok": bool, "summary"} turn finished
     {"type": "error", "message": ...}
     {"type": "restarting"}                  session is dead; socket will close
@@ -37,6 +40,7 @@ Two structural rules, both learned from a real wedge (2026-08-11):
 
 import asyncio
 import json
+import re
 import shutil
 from contextlib import suppress
 from datetime import datetime
@@ -47,6 +51,12 @@ from fastapi import WebSocket, WebSocketDisconnect
 from src import config, profiles
 
 TOOL_PREFIX = "mcp__job-applier__"
+
+# Tool results that surface a draft card in the chat. The card carries the
+# draft id only; the UI fetches /api/drafts/{id} (never put draft text, JDs or
+# form dumps in a WS message: see MAX_SDK_MESSAGE_BYTES).
+DRAFT_TOOLS = {"create_draft": "created", "propose_revision": "revised"}
+_DRAFT_ID_RE = re.compile(r"\bd_\d{8}_[0-9a-f]{4,12}\b")
 
 # The SDK hard-fails the whole session when a single stdout JSON message
 # exceeds this (default 1 MiB — a big form dump or JD in a tool result is
@@ -110,6 +120,42 @@ _DETAIL_KEYS = ("url", "label", "question", "company", "query", "skill", "path",
                 "file_path", "command")
 
 
+def _result_text(content) -> str:
+    """Flatten a ToolResultBlock's content (str or a list of text parts)."""
+    if isinstance(content, str):
+        return content
+    out = []
+    for part in content or []:
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            out.append(part["text"])
+    return "\n".join(out)
+
+
+def draft_event(tool_name: str, content, is_error=False) -> dict | None:
+    """The {"type": "draft"} WS message for a create_draft/propose_revision
+    tool result, or None. Parses the tool's JSON result; falls back to the
+    draft-id pattern when the result is wrapped in other text."""
+    name = tool_name[len(TOOL_PREFIX):] if tool_name.startswith(TOOL_PREFIX) \
+        else tool_name
+    event = DRAFT_TOOLS.get(name)
+    if not event or is_error:
+        return None
+    text = _result_text(content)
+    draft_id = None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            draft_id = parsed.get("draft_id")
+    except (TypeError, ValueError):
+        pass
+    if not draft_id:
+        m = _DRAFT_ID_RE.search(text or "")
+        draft_id = m.group(0) if m else None
+    if not draft_id:
+        return None
+    return {"type": "draft", "draft_id": draft_id, "event": event}
+
+
 def _tool_step(name: str, tool_input: dict) -> dict:
     if name.startswith(TOOL_PREFIX):
         name = name[len(TOOL_PREFIX):]
@@ -127,7 +173,8 @@ async def chat_session(ws: WebSocket) -> None:
     try:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                                       ClaudeSDKClient, ResultMessage,
-                                      TextBlock, ToolUseBlock)
+                                      TextBlock, ToolResultBlock,
+                                      ToolUseBlock, UserMessage)
     except ImportError:
         await ws.send_json({"type": "error", "message":
                             "claude-agent-sdk is not installed — "
@@ -167,6 +214,7 @@ async def chat_session(ws: WebSocket) -> None:
     async def run_turn(text: str) -> None:
         got_result = False
         last_model = None  # model id the latest AssistantMessage reported
+        tool_names: dict[str, str] = {}  # tool_use_id -> tool name
         try:
             await client.query(text)
             async for message in client.receive_response():
@@ -177,7 +225,17 @@ async def chat_session(ws: WebSocket) -> None:
                             await send({"type": "agent_text",
                                         "text": block.text})
                         elif isinstance(block, ToolUseBlock):
+                            tool_names[block.id] = block.name
                             await send(_tool_step(block.name, block.input))
+                elif (isinstance(message, UserMessage)
+                      and isinstance(message.content, list)):
+                    for block in message.content:
+                        if isinstance(block, ToolResultBlock):
+                            ev = draft_event(
+                                tool_names.get(block.tool_use_id, ""),
+                                block.content, bool(block.is_error))
+                            if ev:
+                                await send(ev)
                 elif isinstance(message, ResultMessage):
                     got_result = True
                     _log_usage(message, last_model)

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react'
 import { agoHours, fetchCriteria, formatSalary, formatYears, monogram, refreshPostings } from '../api'
 import type { Posting, Status } from '../types'
+import CraftMenu from './CraftMenu'
+import type { CraftChoice } from './CraftMenu'
 import JobDetailModal from './JobDetailModal'
 import MultiSelect from './MultiSelect'
 import RangeSlider from './RangeSlider'
 import Toggle from './Toggle'
 
 const STALE_HOURS = 26 // scheduled daily; past this a run was likely missed
+// A board that has failed this many refreshes in a row is "dark" (same threshold
+// as the digest's STALE flag): its roles are still listed but were not re-checked.
+const DARK_BOARD_RUNS = 3
 const YOE_RANGE: [number, number] = [0, 15]
 const SALARY_RANGE: [number, number] = [60, 400] // $ thousands
 
@@ -23,6 +28,62 @@ const DATE_PRESETS = [
 ] as const
 
 type DatePreset = (typeof DATE_PRESETS)[number][0] | 'custom'
+
+/* Employer grouping. Groups are built from the rows that survive the filters,
+   so a group's counts always describe what is on screen. */
+const GROUP_SORTS = [
+  ['alpha', 'A–Z'],
+  ['count', 'Most roles'],
+  ['recent', 'Newest'],
+] as const
+
+type GroupSort = (typeof GROUP_SORTS)[number][0]
+
+interface EmployerGroup {
+  key: string
+  company: string
+  rows: Posting[]
+  newCount: number
+  appliedCount: number
+  latest: number // newest posted/first-seen time in the group, ms; 0 when unknown
+}
+
+const employerKey = (company: string) => company.trim().toLowerCase()
+
+const postedTime = (p: Posting): number => {
+  const t = Date.parse(p.posted_at ?? p.first_seen ?? '')
+  return Number.isNaN(t) ? 0 : t
+}
+
+function groupByEmployer(rows: Posting[], sort: GroupSort): EmployerGroup[] {
+  const byKey = new Map<string, EmployerGroup>()
+  for (const p of rows) {
+    const key = employerKey(p.company)
+    let g = byKey.get(key)
+    if (!g) {
+      g = { key, company: p.company.trim(), rows: [], newCount: 0, appliedCount: 0, latest: 0 }
+      byKey.set(key, g)
+    }
+    g.rows.push(p)
+    if (p.already_applied) g.appliedCount += 1
+    else if (p.is_new) g.newCount += 1
+    g.latest = Math.max(g.latest, postedTime(p))
+  }
+  const byName = (a: EmployerGroup, b: EmployerGroup) =>
+    a.company.localeCompare(b.company, undefined, { sensitivity: 'base' })
+  const groups = [...byKey.values()]
+  if (sort === 'count') groups.sort((a, b) => b.rows.length - a.rows.length || byName(a, b))
+  else if (sort === 'recent') groups.sort((a, b) => b.latest - a.latest || byName(a, b))
+  else groups.sort(byName)
+  return groups
+}
+
+const readPref = (key: string): string | null => {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+const writePref = (key: string, value: string) => {
+  try { localStorage.setItem(key, value) } catch { /* private mode */ }
+}
 
 const FIELD_LABEL: React.CSSProperties = {
   fontSize: 11, letterSpacing: '.05em', textTransform: 'uppercase',
@@ -41,15 +102,27 @@ interface Props {
   reload: () => void
   profileName?: string
   hiddenByCriteria?: number
+  // employer (lowercased) -> refresh runs in a row its board has failed
+  failingBoards?: Record<string, number>
   openCriteria: () => void
+  onCraft?: (choice: CraftChoice, job: { company: string; job_title: string; url: string }) => void
+  onOpenDraft?: (draftId: string) => void
 }
 
 export default function PostingsPage({
   postings, note, status, selected, setSelected, autonomous, setAutonomous, openApply, reload,
-  profileName, hiddenByCriteria, openCriteria,
+  profileName, hiddenByCriteria, failingBoards, openCriteria, onCraft, onOpenDraft,
 }: Props) {
   const [titles, setTitles] = useState<string[]>([])
+  const [employers, setEmployers] = useState<string[]>([])
   const [locations, setLocations] = useState<string[]>([])
+  // grouped by employer is the default view; the choice is remembered per browser
+  const [grouped, setGrouped] = useState(() => readPref('applyer-postings-view') !== 'flat')
+  const [groupSort, setGroupSort] = useState<GroupSort>(() => {
+    const saved = readPref('applyer-postings-group-sort')
+    return GROUP_SORTS.some(([k]) => k === saved) ? (saved as GroupSort) : 'alpha'
+  })
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [yoe, setYoe] = useState<[number, number]>(YOE_RANGE)
   const [salary, setSalary] = useState<[number, number]>(SALARY_RANGE)
   const [datePreset, setDatePreset] = useState<DatePreset>('any')
@@ -93,8 +166,31 @@ export default function PostingsPage({
     }).catch(() => setTitleOptions([]))
   }, [])
 
+  /* The filter card is collapsible (collapsed by default, remembered per
+     browser) so the roles list keeps the screen; collapsed it shows a
+     one-line summary of what is active. */
+  const [filtersOpen, setFiltersOpen] = useState(() => {
+    try { return localStorage.getItem('applyer-postings-filters') === 'open' } catch { return false }
+  })
+  const toggleFilters = () => {
+    const next = !filtersOpen
+    setFiltersOpen(next)
+    try { localStorage.setItem('applyer-postings-filters', next ? 'open' : 'closed') } catch { /* private mode */ }
+  }
+  const activeFilters = [
+    titles.length && `${titles.length} title${titles.length > 1 ? 's' : ''}`,
+    employers.length && `${employers.length} employer${employers.length > 1 ? 's' : ''}`,
+    locations.length && `${locations.length} location${locations.length > 1 ? 's' : ''}`,
+    (yoe[0] !== YOE_RANGE[0] || yoe[1] !== YOE_RANGE[1]) && `${yoe[0]}–${yoe[1]} yrs`,
+    (salary[0] !== SALARY_RANGE[0] || salary[1] !== SALARY_RANGE[1]) && `$${salary[0]}k–${salary[1]}k`,
+    datePreset === 'custom' ? 'custom dates'
+      : datePreset !== 'any' && DATE_PRESETS.find(([k]) => k === datePreset)?.[1],
+    !includeMissing && 'hiding missing data',
+    hideApplied && 'hiding applied',
+  ].filter(Boolean) as string[]
+
   const resetFilters = () => {
-    setTitles([]); setLocations([])
+    setTitles([]); setEmployers([]); setLocations([])
     setYoe(YOE_RANGE); setSalary(SALARY_RANGE)
     setDatePreset('any'); setDateFrom(''); setDateTo('')
     setIncludeMissing(true); setHideApplied(false)
@@ -104,6 +200,8 @@ export default function PostingsPage({
     if (!includeMissing && (!p.salary_listed || p.min_years == null)) return false
     if (titles.length
       && !titles.some((t) => p.title.toLowerCase().includes(t.toLowerCase()))) return false
+    if (employers.length
+      && !employers.some((e) => p.company.toLowerCase().includes(e.toLowerCase()))) return false
     if (locations.length && !locations.some((sel) => {
       const s = sel.toLowerCase()
       if (/remote/.test(s) && (p.remote || p.work_mode === 'remote')) return true
@@ -135,12 +233,45 @@ export default function PostingsPage({
   const pool = hideApplied ? postings.filter((p) => !p.already_applied) : postings
   const visible = pool.filter(matchesFilters)
   const appliedShown = visible.filter((p) => p.already_applied).length
+  // employer suggestions come from the whole feed, not the filtered rows, so
+  // picking one employer does not empty the list of others to add
+  const employerOptions = [...new Set(postings.map((p) => p.company.trim()))]
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  const groups = groupByEmployer(visible, groupSort)
+  const allCollapsed = groups.length > 0 && groups.every((g) => collapsed.has(g.key))
 
   const toggle = (p: Posting) => {
     if (p.already_applied) return // applied roles aren't re-queueable
     const next = new Set(selected)
     if (next.has(p.url)) next.delete(p.url)
     else next.add(p.url)
+    setSelected(next)
+  }
+
+  const setView = (isGrouped: boolean) => {
+    setGrouped(isGrouped)
+    writePref('applyer-postings-view', isGrouped ? 'grouped' : 'flat')
+  }
+  const setSort = (sort: GroupSort) => {
+    setGroupSort(sort)
+    writePref('applyer-postings-group-sort', sort)
+  }
+  const toggleGroup = (key: string) => {
+    const next = new Set(collapsed)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    setCollapsed(next)
+  }
+  // select every queueable role an employer has on screen, or clear them if
+  // they are all selected already
+  const toggleGroupSelection = (g: EmployerGroup) => {
+    const open = g.rows.filter((p) => !p.already_applied)
+    const allSelected = open.every((p) => selected.has(p.url))
+    const next = new Set(selected)
+    for (const p of open) {
+      if (allSelected) next.delete(p.url)
+      else next.add(p.url)
+    }
     setSelected(next)
   }
 
@@ -155,6 +286,168 @@ export default function PostingsPage({
   const dateInputStyle: React.CSSProperties = {
     padding: '6px 8px', border: '1px solid var(--border-2)', borderRadius: 8,
     background: 'var(--bg-app)', color: 'var(--ink)', fontSize: 12.5,
+  }
+
+  // Roles from a dark board are kept (a board can recover) but nothing has
+  // confirmed they are still open, so say so wherever the employer appears.
+  const unverifiedTag = (company: string) => {
+    const runs = failingBoards?.[employerKey(company)] ?? 0
+    if (runs < DARK_BOARD_RUNS) return null
+    return (
+      <span className="tag"
+        title={`This employer's job board could not be read on the last ${runs} refreshes, so these roles may have closed.`}
+        style={{ color: 'var(--amber-text)', background: 'var(--amber-soft)', marginLeft: 8 }}>
+        NOT RE-CHECKED · {runs} REFRESHES
+      </span>
+    )
+  }
+
+  const viewPillStyle = (active: boolean): React.CSSProperties => ({
+    ...pillStyle(active), fontSize: 12, padding: '5px 11px',
+  })
+
+  // One posting row. Inside an employer group the monogram and company name
+  // are dropped: the group header already carries them.
+  const renderRow = (p: Posting, inGroup: boolean) => {
+    const applied = p.already_applied
+    const sel = !applied && selected.has(p.url)
+    return (
+      <div key={p.url} onClick={() => toggle(p)} style={{
+        display: 'flex', alignItems: 'center', gap: 14,
+        padding: inGroup ? '11px 16px' : '14px 16px',
+        marginBottom: inGroup ? 6 : 8, borderRadius: 14, cursor: applied ? 'default' : 'pointer',
+        border: `1px solid ${sel ? 'var(--clay)' : 'var(--border-1)'}`,
+        background: sel ? 'var(--row-selected)' : 'var(--bg-card)',
+        boxShadow: '0 1px 2px rgba(80,60,30,0.03)',
+        opacity: applied ? 0.62 : 1,
+      }}>
+        <div style={{
+          width: 22, height: 22, borderRadius: 7, flex: 'none', display: 'flex',
+          alignItems: 'center', justifyContent: 'center',
+          border: `2px solid ${sel ? 'var(--clay)' : 'var(--border-4)'}`,
+          background: sel ? 'var(--clay)' : 'transparent',
+          visibility: applied ? 'hidden' : 'visible',
+        }}>
+          {sel && (
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--on-clay)"
+              strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          )}
+        </div>
+        {!inGroup && (
+          <div className="mono-tile" style={{ width: 40, height: 40, borderRadius: 10, fontSize: 15 }}>
+            {monogram(p.company)}
+          </div>
+        )}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <span style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--ink)' }}>{p.title}</span>
+            <button title="View job description" aria-label={`View job description: ${p.title}`}
+              onClick={(e) => { e.stopPropagation(); setDetail(p) }}
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                width: 20, height: 20, borderRadius: 6, flex: 'none', padding: 0,
+                border: '1px solid var(--border-2)', background: 'var(--chip)',
+                color: 'var(--text-3)', cursor: 'pointer',
+              }}>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            {p.is_new && !applied && (
+              <span className="tag" style={{ color: 'var(--sage-text)', background: 'var(--sage-soft)' }}>NEW</span>
+            )}
+            {applied && (
+              <span className="tag" style={{ color: 'var(--clay-text)', background: 'var(--accent-soft)' }}>APPLIED</span>
+            )}
+          </div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-3)', marginTop: 3 }}>
+            {!inGroup && `${p.company} · `}{p.location}
+            {/* JOB-138: country-scope-only rows pass the baseline on an
+                unknown, not on a match — say so next to the location so
+                the row never reads as a clean one. */}
+            {p.location_indeterminate && (
+              <span className="tag" style={{
+                color: 'var(--text-4)', background: 'var(--chip)', marginLeft: 5,
+              }}>LOCATION UNVERIFIED</span>
+            )}
+            {' · '}{formatYears(p)}
+            {!inGroup && unverifiedTag(p.company)}
+          </div>
+        </div>
+        <div style={{ textAlign: 'right', flex: 'none', marginLeft: 10 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>{formatSalary(p)}</div>
+          <div style={{
+            fontSize: 11, color: 'var(--text-5)', textTransform: 'uppercase',
+            letterSpacing: '0.05em', marginTop: 2,
+          }}>{p.ats}</div>
+        </div>
+        {onCraft && (
+          <CraftMenu variant="compact"
+            job={{ company: p.company, job_title: p.title, url: p.url }}
+            onCraft={(choice, job) => job && onCraft(choice, job)} />
+        )}
+      </div>
+    )
+  }
+
+  const renderGroup = (g: EmployerGroup) => {
+    const isCollapsed = collapsed.has(g.key)
+    const open = g.rows.filter((p) => !p.already_applied)
+    const selectedHere = open.filter((p) => selected.has(p.url)).length
+    const allSelected = open.length > 0 && selectedHere === open.length
+    const summary = [
+      `${g.rows.length} role${g.rows.length > 1 ? 's' : ''}`,
+      g.newCount > 0 && `${g.newCount} new`,
+      g.appliedCount > 0 && `${g.appliedCount} applied`,
+      selectedHere > 0 && `${selectedHere} selected`,
+    ].filter(Boolean).join(' · ')
+    return (
+      <section key={g.key} style={{ marginBottom: 14 }}>
+        <div role="button" tabIndex={0} aria-expanded={!isCollapsed}
+          aria-label={`${g.company}, ${summary}`}
+          onClick={() => toggleGroup(g.key)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(g.key) }
+          }}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 12, padding: '9px 14px',
+            marginBottom: isCollapsed ? 0 : 6, borderRadius: 12, cursor: 'pointer',
+            background: 'var(--bg-app)', border: '1px solid var(--border-2)',
+          }}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-4)"
+            strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+            style={{ flex: 'none', transform: isCollapsed ? 'rotate(-90deg)' : undefined }}>
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+          <div className="mono-tile" style={{ width: 32, height: 32, borderRadius: 9, fontSize: 13, flex: 'none' }}>
+            {monogram(g.company)}
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--ink)' }}>{g.company}</span>
+            <span style={{ fontSize: 12.5, color: 'var(--text-3)', marginLeft: 10 }}>{summary}</span>
+            {unverifiedTag(g.company)}
+          </div>
+          {open.length > 0 && (
+            <button onClick={(e) => { e.stopPropagation(); toggleGroupSelection(g) }}
+              onKeyDown={(e) => e.stopPropagation()}
+              style={{
+                fontSize: 12, fontWeight: 600, color: 'var(--clay-text)', flex: 'none',
+                background: 'none', border: 'none', cursor: 'pointer', padding: 0,
+              }}>
+              {allSelected ? 'Clear' : open.length > 1 ? `Select all ${open.length}` : 'Select'}
+            </button>
+          )}
+        </div>
+        {!isCollapsed && (
+          <div style={{ marginLeft: 18 }}>
+            {g.rows.map((p) => renderRow(p, true))}
+          </div>
+        )}
+      </section>
+    )
   }
 
   return (
@@ -182,6 +475,7 @@ export default function PostingsPage({
         </div>
         <p>
           {visible.length} of {pool.length} roles match
+          {groups.length > 0 && ` at ${groups.length} employer${groups.length > 1 ? 's' : ''}`}
           {appliedShown > 0 && ` · ${appliedShown} already applied`}
           {' · select to queue an application'}
         </p>
@@ -210,29 +504,47 @@ export default function PostingsPage({
         )}
 
         <div style={{
-          marginTop: 16, background: 'var(--bg-card)', border: '1px solid var(--border-1)',
-          borderRadius: 16, padding: '16px 18px', maxWidth: 920,
+          marginTop: filtersOpen ? 16 : 12, background: 'var(--bg-card)', border: '1px solid var(--border-1)',
+          borderRadius: filtersOpen ? 16 : 12, padding: filtersOpen ? '16px 18px' : '10px 14px', maxWidth: 920,
           boxShadow: '0 1px 2px rgba(80,60,30,0.04)',
         }}>
           <div style={{
-            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-            marginBottom: 14,
+            display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
+            marginBottom: filtersOpen ? 14 : 0,
           }}>
-            <span style={{
-              display: 'flex', alignItems: 'center', gap: 7,
+            <button onClick={toggleFilters} aria-expanded={filtersOpen} style={{
+              display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1,
               fontSize: 12.5, fontWeight: 600, color: 'var(--text-2)',
+              background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left',
             }}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" style={{ flex: 'none' }}
                 stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
               </svg>
               Filter roles
-            </span>
-            <button onClick={resetFilters} style={{
-              fontSize: 12, fontWeight: 600, color: 'var(--clay-text)',
-              background: 'none', border: 'none', cursor: 'pointer', padding: 0,
-            }}>Reset filters</button>
+              {!filtersOpen && (
+                <span style={{
+                  fontWeight: 400, color: 'var(--text-4)', whiteSpace: 'nowrap',
+                  overflow: 'hidden', textOverflow: 'ellipsis',
+                }}>
+                  · {activeFilters.length ? activeFilters.join(' · ') : 'none active'}
+                </span>
+              )}
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"
+                style={{ flex: 'none', transform: filtersOpen ? 'rotate(180deg)' : undefined }}>
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {(filtersOpen || activeFilters.length > 0) && (
+              <button onClick={resetFilters} style={{
+                fontSize: 12, fontWeight: 600, color: 'var(--clay-text)', flex: 'none',
+                background: 'none', border: 'none', cursor: 'pointer', padding: 0,
+              }}>Reset filters</button>
+            )}
           </div>
+
+          {filtersOpen && (<>
 
           <div style={{ marginBottom: 16 }}>
             <div style={FIELD_LABEL}>Job title</div>
@@ -240,6 +552,14 @@ export default function PostingsPage({
               placeholder="Search job titles…" options={titleOptions}
               selected={titles} onChange={setTitles}
               chipBg="var(--accent-soft)" chipColor="var(--clay-text)"
+            />
+          </div>
+          <div style={{ marginBottom: 16 }}>
+            <div style={FIELD_LABEL}>Employer</div>
+            <MultiSelect
+              placeholder="Search employers…" options={employerOptions}
+              selected={employers} onChange={setEmployers}
+              chipBg="var(--purple-soft)" chipColor="var(--purple-text)"
             />
           </div>
           <div style={{ marginBottom: 16 }}>
@@ -313,6 +633,7 @@ export default function PostingsPage({
               </div>
             </div>
           </div>
+          </>)}
         </div>
       </header>
 
@@ -351,81 +672,33 @@ export default function PostingsPage({
               </button>
             </div>
           )}
-          {visible.map((p) => {
-            const applied = p.already_applied
-            const sel = !applied && selected.has(p.url)
-            return (
-              <div key={p.url} onClick={() => toggle(p)} style={{
-                display: 'flex', alignItems: 'center', gap: 14, padding: '14px 16px',
-                marginBottom: 8, borderRadius: 14, cursor: applied ? 'default' : 'pointer',
-                border: `1px solid ${sel ? 'var(--clay)' : 'var(--border-1)'}`,
-                background: sel ? 'var(--row-selected)' : 'var(--bg-card)',
-                boxShadow: '0 1px 2px rgba(80,60,30,0.03)',
-                opacity: applied ? 0.62 : 1,
-              }}>
-                <div style={{
-                  width: 22, height: 22, borderRadius: 7, flex: 'none', display: 'flex',
-                  alignItems: 'center', justifyContent: 'center',
-                  border: `2px solid ${sel ? 'var(--clay)' : 'var(--border-4)'}`,
-                  background: sel ? 'var(--clay)' : 'transparent',
-                  visibility: applied ? 'hidden' : 'visible',
-                }}>
-                  {sel && (
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--on-clay)"
-                      strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M20 6 9 17l-5-5" />
-                    </svg>
-                  )}
-                </div>
-                <div className="mono-tile" style={{ width: 40, height: 40, borderRadius: 10, fontSize: 15 }}>
-                  {monogram(p.company)}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                    <span style={{ fontSize: 14.5, fontWeight: 600, color: 'var(--ink)' }}>{p.title}</span>
-                    <button title="View job description" aria-label={`View job description: ${p.title}`}
-                      onClick={(e) => { e.stopPropagation(); setDetail(p) }}
-                      style={{
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        width: 20, height: 20, borderRadius: 6, flex: 'none', padding: 0,
-                        border: '1px solid var(--border-2)', background: 'var(--chip)',
-                        color: 'var(--text-3)', cursor: 'pointer',
-                      }}>
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="m9 18 6-6-6-6" />
-                      </svg>
-                    </button>
-                    {p.is_new && !applied && (
-                      <span className="tag" style={{ color: 'var(--sage-text)', background: 'var(--sage-soft)' }}>NEW</span>
-                    )}
-                    {applied && (
-                      <span className="tag" style={{ color: 'var(--clay-text)', background: 'var(--accent-soft)' }}>APPLIED</span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--text-3)', marginTop: 3 }}>
-                    {p.company} · {p.location}
-                    {/* JOB-138: country-scope-only rows pass the baseline on an
-                        unknown, not on a match — say so next to the location so
-                        the row never reads as a clean one. */}
-                    {p.location_indeterminate && (
-                      <span className="tag" style={{
-                        color: 'var(--text-4)', background: 'var(--chip)', marginLeft: 5,
-                      }}>LOCATION UNVERIFIED</span>
-                    )}
-                    {' · '}{formatYears(p)}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right', flex: 'none', marginLeft: 10 }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ink)' }}>{formatSalary(p)}</div>
-                  <div style={{
-                    fontSize: 11, color: 'var(--text-5)', textTransform: 'uppercase',
-                    letterSpacing: '0.05em', marginTop: 2,
-                  }}>{p.ats}</div>
-                </div>
-              </div>
-            )
-          })}
+          {visible.length > 0 && (
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12,
+            }}>
+              <span style={{ ...FIELD_LABEL, marginBottom: 0 }}>View</span>
+              <button style={viewPillStyle(grouped)} aria-pressed={grouped}
+                onClick={() => setView(true)}>By employer</button>
+              <button style={viewPillStyle(!grouped)} aria-pressed={!grouped}
+                onClick={() => setView(false)}>All roles</button>
+              {grouped && (<>
+                <span style={{ ...FIELD_LABEL, marginBottom: 0, marginLeft: 12 }}>Sort employers</span>
+                {GROUP_SORTS.map(([k, label]) => (
+                  <button key={k} style={viewPillStyle(groupSort === k)} aria-pressed={groupSort === k}
+                    onClick={() => setSort(k)}>{label}</button>
+                ))}
+                <button
+                  onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.key)))}
+                  style={{
+                    marginLeft: 'auto', fontSize: 12, fontWeight: 600, color: 'var(--clay-text)',
+                    background: 'none', border: 'none', cursor: 'pointer', padding: 0,
+                  }}>
+                  {allCollapsed ? 'Expand all' : 'Collapse all'}
+                </button>
+              </>)}
+            </div>
+          )}
+          {grouped ? groups.map(renderGroup) : visible.map((p) => renderRow(p, false))}
           {!visible.length && (
             <div style={{ color: 'var(--text-4)', fontSize: 13, padding: '30px 4px' }}>
               No postings match these filters{postings.length === 0 && ' — run python -m src.refresh to fill the store'}.
@@ -460,7 +733,10 @@ export default function PostingsPage({
         </div>
       )}
 
-      {detail && <JobDetailModal posting={detail} onClose={() => setDetail(null)} />}
+      {detail && (
+        <JobDetailModal posting={detail} onClose={() => setDetail(null)}
+          onCraft={onCraft} onOpenDraft={onOpenDraft} />
+      )}
     </div>
   )
 }

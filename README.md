@@ -10,7 +10,7 @@ fallback for the form widgets the built-in browser could not drive, so it is
 **partly verified, not yet routine**.
 
 Claude Code is the reasoner; a local **MCP server** gives it a real browser
-(Playwright, **44 tools**), your profile/history/knowledge base, and live jobs from company
+(Playwright, **50 tools**), your profile/history/knowledge base, and live jobs from company
 career boards. **No LLM API key or cost** in the core flow.
 
 ## Quick start
@@ -119,7 +119,7 @@ deep-reads.
 ```mermaid
 flowchart TD
     subgraph ING["python -m src.refresh — pure Python, no LLM, scheduler-friendly"]
-        B["100 watchlist boards (verified 2026-09-09)<br/>public Greenhouse/Lever/Ashby REST APIs<br/>+ 20 Workday boards via the CXS API below"] --> N["normalize<br/>(ats, slug, job_id)"]
+        B["429 watchlist boards (as of 2026-12-17)<br/>public Greenhouse/Lever/Ashby REST APIs<br/>+ 20 Workday boards via the CXS API below"] --> N["normalize<br/>(ats, slug, job_id)"]
         N --> X["extract once per posting:<br/>salary from JD text · min-years (advisory)<br/>· excluded-seniority flag · locations →<br/>canonical tokens + work_mode<br/>(regex + location_aliases.yaml)"]
         X --> DB[("data/postings.db (schema v5)<br/>first_seen · last_seen · removed_at · missed_runs<br/>(removal only after a COMPLETE successful fetch<br/>missed the row; Workday needs 2 in a row)")]
         DB --> DG["data/digest-latest.md<br/>new baseline-passing roles ·<br/>board health · yield & concentration ·<br/>missed-run gap note (previous run > 30h ago)"]
@@ -322,8 +322,12 @@ worked example) — it never writes `watchlist.yaml` itself.
 The watchlist is curated and hand-approved, but you don't have to find the
 companies by hand. `python -m src.discover` (also LLM-free, config in
 `discovery.yaml`) enumerates candidate startups from **company-list feeds** —
-the **YC company directory** and **VC portfolio job boards** (a16z, USV, … any
-board powered by Consider) — and **confirms each against the public ATS APIs**,
+the **YC company directory**, **VC portfolio job boards** (a16z, USV, … any
+board powered by Consider; 18 funds configured as of 2026-12-15, read through a
+session handshake the boards now require, one board at a time because they
+refuse parallel readers) and **published ATS slug lists** (about 14,000
+Ashby/Greenhouse/Lever boards harvested by an open-source project) — and
+**confirms each against the public ATS APIs**,
 counting how many of its roles pass your `job_criteria.yaml` baseline. The
 search-engine path that used to rate-limit us is gone: Consider boards hand back
 each company's real ATS slug directly, and YC companies are resolved by probing
@@ -334,22 +338,61 @@ already hits.
 flowchart TD
     subgraph DISC["python -m src.discover — pure Python, no LLM, incremental"]
         YC["YC directory<br/>(yc-oss mirror)<br/>hiring · team-size filtered"] --> GP["guess slug variants<br/>from domain / name"]
-        CB["Consider VC boards<br/>a16z · USV · …<br/>(applyUrl → real ATS)"] --> EX["exact (ats, slug)"]
-        GP --> PR["probe public ATS APIs<br/>Greenhouse · Ashby · Lever"]
+        CB["Consider VC boards (18 funds)<br/>a16z · Sequoia · Lightspeed · …<br/>GET /jobs → cookies + CSRF token →<br/>search POST (applyUrl → real ATS)"] --> EX["exact (ats, slug)"]
+        CB -. "board unreadable" .-> SE["source error in the run report<br/>(never a silent zero)"]
+        SL["Published ATS slug lists<br/>(Ashby · Greenhouse · Lever CSVs)<br/>size-capped download, strict slug check"] --> EX
+        SL -. "list unreadable" .-> SE
+        GP --> PR["probe public ATS APIs<br/>Greenhouse · Ashby · Lever<br/>250 VC/YC candidates a run +<br/>500 listed boards a run (own budget)"]
         EX --> PR
         PR --> CNT["count roles passing<br/>the job_criteria baseline<br/>(same filter as the watchlist)"]
         CNT --> LED[("candidate_boards ledger<br/>in data/postings.db<br/>status · qualifying · last_probed<br/>(re-runs skip fresh entries)")]
-        LED --> REP["data/discovery-latest.md<br/>proposed additions,<br/>ranked by qualifying roles"]
+        LED --> REP["data/discovery-latest.md<br/>proposed additions not on the watchlist,<br/>ranked by qualifying roles (top 150),<br/>marked VC/YC or list-only"]
     end
     REP -.->|"you pick winners"| AC["add_company &lt;board url&gt;<br/>→ watchlist.yaml"]
     AC -.-> RF["next refresh ingests them<br/>like any watchlist company"]
 ```
 
 Every run probes up to `max_probes_per_run` candidates (exact Consider slugs
-first, then YC guess-probes) and queues the rest, so the cost is bounded and
-re-runs only touch new or stale boards. Nothing lands on the watchlist without
-your say-so — the report proposes, you `add_company` the ones you want. Full
-walkthrough in the USER_GUIDE.
+first, then YC guess-probes) plus up to `max_list_probes_per_run` boards from
+the slug lists, and queues the rest, so the cost is bounded and re-runs only
+touch new or stale boards. The lists are large (about 22 more runs to get
+through them once, as of 2026-12-15) and carry no quality signal, so the
+report says which proposals also came from a VC board or YC. A run takes 12 to
+19 minutes. Nothing lands on the watchlist without your say-so — the report
+proposes, you `add_company` the ones you want. Full walkthrough in the
+USER_GUIDE.
+
+## Drafts: reviewing what the agent writes
+
+Cover letters, application answers, notes and resume-tailoring change lists
+are **drafts**: versioned files under the profile's `data/drafts/`, shown as
+cards in the Applyer chat and edited in a modal. The agent never prints draft
+text in chat and never approves its own work.
+
+```mermaid
+flowchart TD
+    C["Agent: create_draft<br/>(cover_letter · answers · note · resume_tailoring)<br/>or /craft: an EMPTY draft for you to write"] --> CARD["Draft card in chat<br/>→ editor modal"]
+    CARD --> E{"You"}
+    E -- "edit and save<br/>(save carries the version it was based on)" --> V["new version<br/>(a stale save is refused, never overwritten)"]
+    V --> CARD
+    E -- "Request changes" --> RQ["chat message<br/>[changes requested] draft id v-n"]
+    RQ --> PR["Agent: get_draft (current text) →<br/>propose_revision(based_on = n)"]
+    PR -- "you have not edited since v-n" --> V
+    PR -- "you edited since v-n" --> PEND["pending revision:<br/>you include or skip each paragraph"]
+    PEND --> V
+    E -- "Approve" --> L{"lint + completeness<br/>(server-side)"}
+    L -- "hard rule fails, or an answer is empty /<br/>a short field still needs you" --> CARD
+    L -- "passes, or you override<br/>each failing rule" --> AP["approved → materialised:<br/>cover letter saved under resumes/&lt;job&gt;/,<br/>answers written into the job's prep sheet"]
+    AP --> MSG["chat message [approved] draft id v-n<br/>→ the apply flow continues"]
+```
+
+The **Documents** page edits the profile's `context/` files and holds the
+**Resume** view: `resume.txt` is now the master copy (nothing re-extracts it
+from the PDF), and `/regenerate-resume` carries its edits into `resume.docx`
+and `resume.pdf` with the formatting kept. **Answer history** is a read-only
+view of `history.json` grouped by company. The sparkle button in an editor
+runs a separate, read-only Claude query (`server/assist.py`) that streams a
+rewrite of the selected part; it never touches the chat session.
 
 ## How a field gets answered
 
@@ -567,11 +610,12 @@ flowchart LR
         J["Jobs chat + watchlist rail"]
         P["Postings (criteria banner · filters ·<br/>JD modal · refresh → select → queue)"]
         A["Applications monitor"]
+        DOC["Documents (context files · Resume master copy)<br/>Answer history · draft editors (modals)"]
         PR["Profile (header · EEO · criteria ·<br/>cloud account) + 8-step wizard"]
         CN["Connections"]
     end
     subgraph BE["server/ — FastAPI :8765"]
-        API["REST /api/*<br/>postings · posting (JD) · refresh ·<br/>criteria · applications · profile ·<br/>watchlist · uploads · connections"]
+        API["REST /api/*<br/>postings · posting (JD) · refresh ·<br/>criteria · applications · profile ·<br/>watchlist · uploads · connections ·<br/>drafts · documents · resume · history ·<br/>assist (streamed live edit)"]
         WS["WebSocket /ws/chat"]
     end
     UI -->|fetch| API
@@ -582,8 +626,15 @@ flowchart LR
     SDK --> SKILLS["/find-jobs · /apply-batch ·<br/>/tailor-application + job-applier MCP<br/>(.mcp.json, skills, CLAUDE.md all load)"]
 ```
 
-The Postings page filters roles by title, location (normalized tokens — "SF"
+The Postings page **groups roles by employer** by default (one collapsible
+header per employer with its role, new, applied and selected counts, a "Select
+all" for that employer, and employers sortable A–Z, by most roles, or by newest
+posting; an "All roles" switch brings back the flat list, and the choice is
+remembered per browser). It filters roles by title, **employer**, location
+(normalized tokens — "SF"
 and "San Francisco, CA" match together), YoE/salary ranges, and posted date;
+an employer whose board has failed 3+ refreshes in a row carries an amber
+**NOT RE-CHECKED** tag, because its listed roles were not confirmed still open;
 a role with a country-only location carries a **LOCATION UNVERIFIED** badge
 rather than being silently dropped (JOB-138); a **criteria banner** above the
 list names whose criteria scope the feed and how many roles they hide; a chevron opens the full JD in a modal, and a

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  activateProfile, createProfile, fetchApplications, fetchConnections,
-  fetchPostings, fetchProfile, fetchProfiles, fetchStatus, fetchWatchlist,
+  activateProfile, createBlankDraft, createProfile, fetchApplications, fetchConnections,
+  fetchDrafts, fetchPostings, fetchProfile, fetchProfiles, fetchStatus, fetchWatchlist,
 } from './api'
 import { useAgentChat } from './chat'
 import type {
-  ApplicationRecord, Connection, Page, Posting, Profile, ProfileSummary,
+  ApplicationRecord, Connection, DraftSummary, Page, Posting, Profile, ProfileSummary,
   Status, WatchlistCompany,
 } from './types'
 import Sidebar from './components/Sidebar'
@@ -14,18 +14,27 @@ import PostingsPage from './components/PostingsPage'
 import ApplicationsPage from './components/ApplicationsPage'
 import ProfilePage from './components/ProfilePage'
 import ConnectionsPage from './components/ConnectionsPage'
+import AnswerHistoryPage from './components/AnswerHistoryPage'
+import DraftModal from './components/DraftModal'
+import BatchReview from './components/BatchReview'
+import type { CraftChoice } from './components/CraftMenu'
 import ApplyModal from './components/ApplyModal'
 import BugReportModal from './components/BugReportModal'
 import Onboarding from './components/Onboarding'
 import LaunchScreen from './components/LaunchScreen'
 import { NewProfileModal, SwitchConfirmModal } from './components/ProfileModals'
 
+// TipTap lives only on the Documents page: load it on first visit.
+const DocumentsPage = lazy(() => import('./components/DocumentsPage'))
+
 /* A profile with no name or email yet is "incomplete" — the wizard auto-opens
    on its first load (dismissible; reopens next launch until the basics exist). */
 const isIncomplete = (p: Profile) =>
   !(p.facts.full_name ?? '').trim() || !(p.facts.email ?? '').trim()
 
-const PAGES: Page[] = ['chat', 'postings', 'applications', 'profile', 'connections']
+const PAGES: Page[] = ['chat', 'postings', 'applications', 'documents', 'history', 'profile', 'connections']
+
+type CraftJob = { company: string; job_title: string; url: string }
 
 /* Navigation is state-switched; the hash is only read once at load so a
    surface can be deep-linked (e.g. localhost:8765/#profile) for QA. */
@@ -61,6 +70,8 @@ export default function App() {
   const [postings, setPostings] = useState<Posting[]>([])
   const [postingsNote, setPostingsNote] = useState<string | undefined>()
   const [hiddenByCriteria, setHiddenByCriteria] = useState<number | undefined>()
+  // employer (lowercased) -> refresh runs in a row its board has failed
+  const [failingBoards, setFailingBoards] = useState<Record<string, number>>({})
   const [applications, setApplications] = useState<ApplicationRecord[]>([])
   const [profile, setProfile] = useState<Profile | null>(null)
   const [watchlist, setWatchlist] = useState<WatchlistCompany[]>([])
@@ -69,6 +80,16 @@ export default function App() {
   const [gmailAccount, setGmailAccount] = useState<string | null>(null)
 
   const chat = useAgentChat()
+  const [drafts, setDrafts] = useState<DraftSummary[]>([])
+  // ?draft=<id> opens that draft's editor on load (design QA hook, like ?wizard)
+  const [openDraftId, setOpenDraftId] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('draft'))
+  const [batchOpen, setBatchOpen] = useState(false)
+  const refreshDrafts = useCallback(() => {
+    fetchDrafts().then((r) => setDrafts(r.drafts)).catch(() => {})
+  }, [])
+  // A draft card arrived (or a turn ended): the summaries changed server-side.
+  useEffect(() => { refreshDrafts() }, [chat.draftIds, chat.typing, refreshDrafts])
 
   const showToast = useCallback((text: string) => {
     setToast(text)
@@ -83,11 +104,14 @@ export default function App() {
         setPostings(r.postings)
         setPostingsNote(r.note)
         setHiddenByCriteria(r.hidden_by_criteria)
+        setFailingBoards(Object.fromEntries((r.companies_failed ?? []).map(
+          (f) => [f.company.trim().toLowerCase(), f.consecutive ?? 1])))
       })
       .catch((e) => setPostingsNote(String(e)))
     fetchApplications().then((r) => setApplications(r.applications)).catch(() => {})
     fetchProfile().then(setProfile).catch(() => {})
     fetchWatchlist().then((r) => setWatchlist(r.companies)).catch(() => {})
+    refreshDrafts()
     fetchConnections()
       .then((r) => {
         setConnections(r.connections)
@@ -95,7 +119,7 @@ export default function App() {
         setGmailAccount(r.gmail_account)
       })
       .catch(() => {})
-  }, [])
+  }, [refreshDrafts])
 
   const loadProfiles = useCallback(() => fetchProfiles()
     .then((r) => {
@@ -155,6 +179,29 @@ export default function App() {
 
   const selectedPostings = postings.filter((p) => selected.has(p.url))
 
+  /* Craft from blank (chat pen button, posting rows, job modal). A template
+     needs the agent to read the posting + form; a blank letter or note is
+     just a new draft opened in the editor. */
+  const craft = async (choice: CraftChoice, job?: CraftJob) => {
+    if (choice === 'template') {
+      if (!job?.url) return
+      setPage('chat')
+      chat.sendWhenIdle(`/craft template ${job.url}`)
+      return
+    }
+    try {
+      const d = await createBlankDraft(choice, job ?? {})
+      refreshDrafts()
+      setOpenDraftId(d.id)
+    } catch (e) {
+      showToast(String((e as Error).message))
+    }
+  }
+
+  // Drafts still waiting on the user (Jobs badge).
+  const toReview = drafts.filter((d) =>
+    d.status === 'draft' || (d.has_proposed && d.status !== 'superseded')).length
+
   const launchApply = (auto: boolean, tailorUrls: string[] = []) => {
     const urls = selectedPostings.map((p) => p.url)
     if (!urls.length) return
@@ -168,10 +215,10 @@ export default function App() {
       return
     }
     // One turn per tailored role (a single "tailor all of these" message got
-    // skipped by the model), then the batch. Each tailoring pauses for cover-
-    // letter approval, so later prompts wait in the "Up next" list until the
-    // user clicks Continue (see enqueue in chat.ts). apply-batch auto-picks up
-    // the tailored resume + cover letter via get_job_artifacts.
+    // skipped by the model), then the batch. Each tailoring produces drafts;
+    // the next prompt goes out once they are all approved (see the gate in
+    // ChatPage / chat.ts). apply-batch auto-picks up the approved cover
+    // letter + tailored resume via get_job_artifacts.
     chat.enqueue([...tailor.map((u) => `/tailor-application ${u}`), batch])
   }
 
@@ -203,6 +250,7 @@ export default function App() {
         page={page} setPage={setPage} status={status} profile={profile}
         profiles={profiles}
         newCount={postings.filter((p) => p.is_new).length}
+        toReview={toReview}
         pendingConnections={connections.filter((c) => !c.connected).length}
         theme={theme} setTheme={setTheme}
         onSwitchRequest={setSwitchTarget}
@@ -215,6 +263,9 @@ export default function App() {
             chat={chat} autonomous={autonomous} setAutonomous={setAutonomous}
             watchlist={watchlist}
             refreshWatchlist={() => fetchWatchlist().then((r) => setWatchlist(r.companies))}
+            drafts={drafts} openDraft={setOpenDraftId}
+            onCraft={(choice) => craft(choice)}
+            onOpenBatch={() => setBatchOpen(true)}
           />
         )}
         {page === 'postings' && (
@@ -227,10 +278,20 @@ export default function App() {
             profileName={profile?.facts.first_name?.trim()
               || profile?.facts.full_name?.trim()?.split(/\s+/)[0]}
             hiddenByCriteria={hiddenByCriteria}
+            failingBoards={failingBoards}
             openCriteria={() => setPage('profile')}
+            onCraft={craft}
+            onOpenDraft={setOpenDraftId}
           />
         )}
         {page === 'applications' && <ApplicationsPage applications={applications} />}
+        {page === 'documents' && (
+          <Suspense fallback={<div style={{ padding: 34, fontSize: 13, color: 'var(--text-4)' }}>Loading documents…</div>}>
+            <DocumentsPage chatBusy={chat.typing}
+              onRegenerateResume={() => chat.sendWhenIdle('/regenerate-resume')} />
+          </Suspense>
+        )}
+        {page === 'history' && <AnswerHistoryPage />}
         {page === 'profile' && (
           <ProfilePage profile={profile} openOnboarding={() => setOnboardingOpen(true)} />
         )}
@@ -238,6 +299,29 @@ export default function App() {
           <ConnectionsPage connections={connections} note={connectionsNote} />
         )}
       </main>
+      {batchOpen && (
+        <BatchReview
+          drafts={drafts.filter((d) => chat.draftIds.includes(d.id))}
+          agentAware={() => false}
+          openDraft={setOpenDraftId}
+          sendToAgent={(t) => { chat.sendWhenIdle(t); setBatchOpen(false) }}
+          onChanged={refreshDrafts}
+          onClose={() => setBatchOpen(false)}
+        />
+      )}
+      {openDraftId && (
+        <DraftModal
+          key={openDraftId}
+          draftId={openDraftId}
+          onClose={() => { setOpenDraftId(null); refreshDrafts() }}
+          profileName={profile?.facts.full_name ?? ''}
+          agentAware={chat.draftIds.includes(openDraftId) && !batchOpen}
+          chatConnected={chat.connected}
+          sendToAgent={chat.sendWhenIdle}
+          onChanged={refreshDrafts}
+          onOpenDraft={setOpenDraftId}
+        />
+      )}
       {modalOpen && (
         <ApplyModal
           jobs={selectedPostings} autonomous={autonomous}

@@ -54,7 +54,7 @@ playwright install chromium          # the browser the agent drives
 
 Then, in Claude Code, **open this project and reload it** so it loads
 [.mcp.json](.mcp.json). Run `/mcp` — you should see the `job-applier` server with
-**44 tools**.
+**50 tools**.
 
 > Whenever you change code in `src/`, reload Claude Code so the MCP server
 > restarts with the new code.
@@ -94,8 +94,8 @@ the one shared file, at the repo root.
 | `profiles/<id>/profile.yaml`           | Your exact facts (name, email, phone, location, work auth, links…). Filled fields auto-answer forms. Leave a field `""` to skip it.                              |
 | `profiles/<id>/secrets/credentials.yaml` | **Local-only, gitignored.** Your one shared ATS account password (and optional email) for Workday sign-in; copy `profiles/_template/secrets/credentials.example.yaml`. See §7 "Workday applications". |
 | `profiles/<id>/eeo.yaml`               | **Local-only, voluntary** EEO self-ID (gender, race/ethnicity, veteran, disability). Merged into your profile at read time; never synced, never shown in the webapp. Leave values `""` to skip those form fields. |
-| `profiles/<id>/resume.txt`             | Resume **text** used for crafting answers.                                                                                                                       |
-| `resume.pdf` (add to the profile root) | The actual file **uploaded** to forms (preferred over `.txt`). On each apply, its text is auto-synced into `resume.txt`.                                         |
+| `profiles/<id>/resume.txt`             | Your **master copy** of the resume, and the text used for crafting answers. Edit it on Applyer's Documents → Resume view. Nothing overwrites it.                 |
+| `resume.pdf` (add to the profile root) | The actual file **uploaded** to forms (preferred over `.txt`). Rebuilt from `resume.txt` by `/regenerate-resume`; it is stale when `resume.txt` is newer.        |
 | `profiles/<id>/context/`               | Your "knowledge base" — `background.md`, `stories.md`, `preferences.md`, and any `.md` / `.txt` / `**.pdf`** you add. Searched when crafting open-ended answers. |
 | `profiles/<id>/criteria.yaml`          | The strict bar for `/find-jobs`: acceptable titles, seniority, locations/remote, and `salary_floor` (currently **$130k**; mid-level ops titles allowed and `Associate` not excluded, per JOB-26). |
 | [watchlist.yaml](watchlist.yaml)       | **Shared, repo root.** The companies searched by `/find-jobs` (80 as of 2026-09-09, incl. Series B+ LA/remote startups added 2026-07-04, mid-level S&O/BizOps sources added 2026-07-05 for JOB-26, the 2026-07-12 batch — Harvey, Zip, Abridge, Mixpanel… — 21 discovery adoptions added 2026-07-13, and 12 more added 2026-07-24 — Headway, Flock Safety, ClickUp, Cursor, Turquoise Health, Kong, SentiLink…). Most rows' `slug` is a plain ATS slug; a **Workday** row's `slug` instead packs `"tenant:shard:site"` (quoted — the colons would otherwise break YAML), e.g. `"capitalone:wd12:Capital_One"` — see §5c. |
@@ -104,11 +104,15 @@ the one shared file, at the repo root.
 | [profiles/_template/](profiles/_template/) | Tracked skeleton (`profile.yaml`, `eeo.yaml`, `criteria.yaml`, README) — copy it to `profiles/<your-id>/` to onboard a new user. |
 
 
-**To update your resume:** drop `resume.pdf` in your profile root
-(`profiles/<id>/`). From then on it's uploaded to forms and its text is
-re-extracted into `resume.txt` at the start of every apply (mtime-guarded — the
-re-extract only runs when the PDF is newer). No PDF? Just edit `resume.txt`
-(it gets uploaded as-is).
+**To update your resume:** edit `resume.txt` (Applyer → Documents → Resume),
+then run `/regenerate-resume`. It applies your text changes to the base
+`resume.docx` with the formatting kept, exports `resume.pdf`, and installs
+both in your profile root; the previous files are backed up under the
+profile's `data/resume_backups/`. Nothing is installed unless the PDF export
+succeeds. The PDF's text is extracted into `resume.txt` only once, at
+onboarding, when a profile has a PDF and no `resume.txt` yet; an apply no
+longer re-extracts it (before 2026-11-26 a newer PDF overwrote `resume.txt`).
+No PDF? `resume.txt` gets uploaded as-is.
 
 **Extra PDFs** (case studies, portfolio) go in the profile's `context/` —
 they're indexed for answers, never uploaded. (Text PDFs only; scanned images
@@ -266,7 +270,26 @@ adding — all without a rate-limited web search anywhere in the loop.
 - **Consider VC portfolio boards** — the job boards funds like **a16z** and
   **USV** publish (any board "Powered by Consider"). Each listing links to the
   company's real ATS, so the `(ats, slug)` comes out **exact** — no guessing.
-  Add a fund by dropping its board URL + id into `discovery.yaml`.
+  Add a fund by dropping its board URL into `discovery.yaml` (the run reads the
+  board's id from the page; `board_id` is only a fallback). 18 funds are
+  configured as of 2026-12-15: a16z, USV, Lightspeed, Sequoia, GV, Bain Capital
+  Ventures, Bessemer, IVP, Felicis, Kleiner Perkins, First Round, Forerunner,
+  Abstract, QED, Contrary, Costanoa, and the Los Angeles funds TenOneTen and
+  Amplify LA. A board that cannot be read is listed under the run's source
+  errors; before 2026-12-15 these boards had started refusing the request and
+  the run reported no companies from them without saying why. The boards are
+  read one at a time (about 11 minutes for all 18): they refuse a client that
+  reads several at once.
+- **Published ATS slug lists** — an open-source project
+  (kalil0321/ats-scrapers) publishes lists of every company board it has found
+  on Ashby (4,172), Greenhouse (7,347) and Lever (2,369). Each row is an exact
+  `(ats, slug)`. The lists are every company with a board, not a curated set,
+  so they have their own probe budget and the report marks which proposals
+  came from a list only. Add or switch off a list under `slug_lists:` in
+  `discovery.yaml`.
+
+Other sources that were checked, and what to add next, are in
+[docs/sourcing-research-2026-12.md](docs/sourcing-research-2026-12.md).
 
 **What a run does:**
 
@@ -286,9 +309,18 @@ python -m src.discover
    many qualifying roles they have.
 
 It's **incremental and bounded**: each run probes up to `max_probes_per_run`
-candidates (exact Consider slugs first, then YC guess-probes) and queues the
-rest; re-runs skip boards probed within `reprobe_after_days`. So the first few
-runs drain the backlog, and thereafter it just picks up newly-hiring companies.
+candidates (250; exact Consider slugs first, then YC guess-probes) and queues
+the rest; re-runs skip boards probed within `reprobe_after_days`. Boards from
+the slug lists have a separate budget, `max_list_probes_per_run` (500), taken
+in list order, never-probed boards first; a listed board with no qualifying
+role is left alone for `list_reprobe_idle_days` (90). As of 2026-12-15 about
+10,600 listed boards are still queued, roughly 22 runs at 500 a run; raise the
+budget to go faster. A run takes 12 to 19 minutes.
+
+The report shows the top `report_max_rows` (150) proposals by qualifying
+roles, says how many more there are, and splits the count into proposals that
+came from a VC board or YC and proposals found on a slug list only. It also
+lists each source's yield and any source that could not be read.
 
 **Adopting a candidate is your call** — nothing touches `watchlist.yaml`
 automatically. Open the report, and for any company you like:
@@ -711,8 +743,11 @@ Then launch with **`scripts\webapp.cmd`** (or `python -m server`) and open
 | Surface | What it shows / does |
 | --- | --- |
 | **Jobs** | A chat that runs **real Claude Code sessions** in this repo (Agent SDK, your existing auth). Type `/find-jobs fintech strategy` or plain English; tool calls stream in as live run-card steps. The right rail edits the watchlist (`+` calls the same `add_company` logic). |
-| **Postings** | Every baseline-passing role from the local store, with NEW tags, salary, and ATS (already-applied roles are excluded — they live on Applications). A filter card narrows by job title, location (normalized city/remote tokens, so "SF" and "San Francisco, CA" match together), years-of-experience and salary ranges, posted date, and an include-missing-data toggle. The **chevron** next to a title opens the full job description in a modal (from the store when cached, live ATS read otherwise). The **Refresh** button next to the page title runs the same board sweep as `python -m src.refresh` (spinner while running, then a scanned/new/removed summary; a second click during a run is refused). Multi-select → **Apply via Claude Code** launches a real `/apply-batch` with those URLs. The **Autonomous** toggle switches the confirm modal to the amber hands-off variant (explicit "can't be undone" warning). |
+| **Postings** | Every baseline-passing role from the local store, with NEW tags, salary, and ATS (already-applied roles are excluded — they live on Applications). Roles are **grouped by employer** by default: each employer gets a collapsible header showing how many roles it has (and how many are new, applied, or selected), a **Select all** link that queues every open role at that employer, and a sort for the employers themselves (A–Z, most roles, newest posting). **All roles** switches back to the flat list; **Collapse all** folds every employer so you can scan the company names. Your view and sort are remembered in the browser. A filter card narrows by job title, **employer** (type part of a company name and press Enter, or pick from the list), location (normalized city/remote tokens, so "SF" and "San Francisco, CA" match together), years-of-experience and salary ranges, posted date, and an include-missing-data toggle. An employer tagged **NOT RE-CHECKED · N REFRESHES** has a job board the refresh could not read N times in a row, so its roles are shown but may already be closed. The **chevron** next to a title opens the full job description in a modal (from the store when cached, live ATS read otherwise). The **Refresh** button next to the page title runs the same board sweep as `python -m src.refresh` (spinner while running, then a scanned/new/removed summary; a second click during a run is refused). Multi-select → **Apply via Claude Code** launches a real `/apply-batch` with those URLs. The **Autonomous** toggle switches the confirm modal to the amber hands-off variant (explicit "can't be undone" warning). |
 | **Applications** | The tracker from `data/applications.json` — stat cards + status pills (`submitted` / `manual submit` / `attempted` / `parked`), plus a response-rate tile (percentage and raw counts) and a per-row **outcome** selector (`none` / `rejected` / `screen` / `interview` / `offer` / `ghosted`, JOB-107) so "did anyone reply?" is a real number, not a guess. `status` (did we finish the form) and `outcome` (did the company ever come back) are independent — a submit can sit at `none` indefinitely. Outcome edits are optimistic and revert on failure; rows without a resolvable key disable the selector. |
+| **Draft cards and editors** | Anything the agent writes for you (a cover letter, a job's application answers, a note, a tailored-resume change list) appears as a **card in the Jobs chat**, not as text. Opening it shows an editor in a modal: write or edit, see the writing checks beside the text, browse earlier versions, then **Approve** or **Request changes**. Approving sends the chat a message `[approved] draft <id> v<n>` and the run continues; requesting changes sends `[changes requested] draft <id> v<n>: ...` and the agent comes back with a revision. If you edited after the version the agent revised from, its revision is shown as a change set with an Include switch per paragraph, so your edit is never overwritten. Approval is blocked while a hard writing rule fails (you can override rule by rule), an essay is empty, or a short field still needs you. The sparkle button asks a separate, read-only agent to rewrite the selected part and streams the result in; stopping it saves nothing. A **batch review** steps through several jobs' drafts one job at a time and records your submit consent per job. `/craft template <url>`, `/craft cover-letter` and `/craft note` (also on each posting's Craft menu) create **empty** drafts for you to write yourself. Batch review has not been run against a live batch yet. |
+| **Documents** | The files in your profile's `context/` folder, editable in place, plus new blank documents. The **Resume** view inside it shows `resume.txt` (your master copy) beside the current PDF and marks the PDF stale when the text is newer; run `/regenerate-resume` to rebuild it. A save is refused if the file changed on disk since you opened it. |
+| **Answer history** | A read-only view of your saved answers (`history.json`), grouped by company with general answers first. Captured form widgets such as "Start typing..." are hidden. |
 | **Profile** | Your `user_profile.yaml` facts, résumé state, and `context/` knowledge base. "Edit setup" opens a 5-step onboarding that writes whitelisted facts back to the YAML (comments preserved) and uploads résumé/context files. EEO values never appear in the UI and can't be edited from it. Below the facts, a **Job criteria** card edits `job_criteria.yaml` (titles, locations, seniority, salary floor, YoE window, posted-within, remote) with the same comment-preserving write-back — saving re-scopes the Postings page, the digest, and `/find-jobs` immediately. |
 | **Connections** | Detected status of Claude Code, the job-applier MCP server, Gmail, and taskman. Status-only — Gmail is authorized in Claude Code (`/mcp`) or claude.ai connector settings; taskman is wired through this repo's `.mcp.json` and shows connected only when the local taskman server is actually running. |
 
@@ -774,14 +809,14 @@ Notes:
 
 ---
 
-## 8. The full tool set (44)
+## 8. The full tool set (50)
 
 **Browser / apply**
 
-- `open_job(url)` — open a posting; syncs the profile's resume.pdf→txt
-(mtime-guarded — only when the PDF changed); **one shot**: also
+- `open_job(url)` — open a posting; **one shot**: also
 returns the intervention check + the parsed form (no separate
-`check_for_intervention`/`read_form` needed right after).
+`check_for_intervention`/`read_form` needed right after). It no longer
+touches `resume.txt`.
 - `read_form()` — list every fillable field (any ATS, no per-site rules). Long
 native `<select>` lists are summarized (count + a few samples) to keep the
 payload small; pass `values_only=True` for a lean verification re-read (just
@@ -878,6 +913,23 @@ context, data, resumes, runtime).
 - `log_application(company, job_title, url, status)` — record a confirmed
 submit (deduped); used for code-gated or manually-clicked submits and backfills.
 - `search_context(query)` — relevant snippets from your knowledge base.
+- `find_exact_answer(question)` — past answers whose normalized label exactly
+equals the question; the only history source for short and demographic
+fields. An empty result means the field needs you; a `conditional` match must
+be confirmed by you.
+
+**Drafts (review in Applyer; see §7b)**
+
+- `create_draft(kind, company, job_title, url, content)` — create a draft card
+in the chat. `kind` is `cover_letter`, `answers` (one per job, holding every
+question), `note` or `resume_tailoring`. `status="blank"` makes an empty one.
+- `get_draft(draft_id)` — the current version, including your edits. Reading
+an approved draft records that the agent has acted on the approval.
+- `propose_revision(draft_id, based_on, content, note)` — revise after you
+request changes. If you edited since `based_on`, the revision is parked for
+you to review paragraph by paragraph; your edit is never overwritten.
+- `list_drafts(company, job_title, url, status, kind)` — draft summaries for a
+job, newest first.
 
 **Tailoring (JOB-6; on-demand, via `/tailor-application`)**
 
@@ -898,6 +950,10 @@ and `lint`.
 cover letter before filling it; returns `{ok, hard, soft, word_count}`.
 - `get_job_artifacts(company, job_title, url)` — at apply time, resolve the
 tailored resume/cover letter for a job, falling back to the default resume.
+- `regenerate_base_resume(edits)` — rebuild the base `resume.docx` and
+`resume.pdf` so they match your master `resume.txt` (used by
+`/regenerate-resume`); backs up the previous files and installs nothing unless
+the PDF export succeeds.
 
 (Plus the browser **tab** tools used by batch mode — `list_tabs`, `switch_tab`,
 `close_tab`.)
@@ -935,6 +991,14 @@ restarts. (New Workday and upload tools, and the Workday account list, only appe
 - **Answer history hygiene:** `scripts/repair_history_markup.py` (dry-run by default) can repair tool-call markup that may have leaked into stored answer text. Run it if you notice markdown or function calls in your reused answers.
 - **Lever postings:** the base URL is the job description; the form is at
 `<url>/apply` (the skill handles this).
+- **15 Workday boards cannot be refreshed** (since 2026-11-16): Adobe,
+Autodesk, BlackRock, Gartner, Mastercard, NVIDIA, Nasdaq, PayPal, S&P Global,
+Snap, Visa, Warner Bros. Discovery, Workday, Zendesk and Zillow. Workday's
+bot protection lets through about one request every 8 minutes from this
+machine, and a board needs dozens. Their roles in the feed were last confirmed
+between 2026-11-15 and 2026-12-11 and carry the NOT RE-CHECKED tag; check the
+employer's own careers page before applying. Measurements and options:
+[docs/sourcing-research-2026-12.md](docs/sourcing-research-2026-12.md).
 - **Search is watchlist-only** by design (low-volume, high-quality). To cover a
 company you don't follow, `add_company` it first, or paste its apply URL straight
 into `/apply-to-job`.
@@ -992,9 +1056,9 @@ Job Applier/
 │     │  ├─ applications.json    # application tracker (verified submits)
 │     │  └─ prep/                # batch-mode prep files/sheets
 │     └─ runtime/                # screenshots, persistent browser profile, auth_attempts.json (Workday lockout ledger)
-├─ watchlist.yaml                # 80 target companies (shared); Workday rows' slug is "tenant:shard:site"
+├─ watchlist.yaml                # 429 target companies as of 2026-12-17 (shared); Workday rows' slug is "tenant:shard:site"
 ├─ location_aliases.yaml         # location normalization (shared)
-├─ discovery.yaml                # startup-discovery sources (YC + VC portfolio boards)
+├─ discovery.yaml                # startup-discovery sources (YC + VC portfolio boards + ATS slug lists)
 ├─ data/postings.db              # local postings store (gitignored cache; §5)
 ├─ data/digest-latest.md         # refresh digest (gitignored, regenerated)
 ├─ data/near-misses-latest.md    # title-gate audit report (gitignored, regenerated; §5)
@@ -1010,7 +1074,8 @@ efresh.log)
 ├─ server/                       # FastAPI backend: /api/* + /ws/chat (Agent SDK bridge)
 ├─ frontend/                     # Applyer React SPA (Vite + TS; npm run build → dist/)
 ├─ src/
-│  ├─ mcp_server.py              # the 44 tools
+│  ├─ mcp_server.py              # the 50 tools
+│  ├─ drafts.py                  # versioned drafts (cover letters, answers, notes) + approval rules
 │  ├─ profiles.py                # active-profile resolution (env → applyer.local.json → …)
 │  ├─ browser.py                 # ATS-agnostic form reading/filling + Workday entry/auth
 │  ├─ repeating.py               # repeating sections (Workday My Experience)
@@ -1025,6 +1090,7 @@ efresh.log)
 │     ├─ __init__.py             # provider seam (get_provider)
 │     ├─ watchlist.py            # ATS board fetch/normalize + watchlist mgmt
 │     ├─ discovery.py            # startup-discovery sources (YC + Consider) + slug probe
+│     ├─ sluglists.py            # published ATS slug lists as a discovery source
 │     ├─ workday.py              # Workday sourcing (M0): list/detail API, facet partitioning, bootstrap helpers
 │     └─ extract.py              # ingest-time salary/years/seniority extraction
 ├─ tests/

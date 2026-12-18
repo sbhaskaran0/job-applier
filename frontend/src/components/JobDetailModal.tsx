@@ -1,15 +1,40 @@
 import { useEffect, useState } from 'react'
-import { fetchPostingDetail, formatSalary, formatYears, monogram } from '../api'
-import type { Posting } from '../types'
+import { fetchDrafts, fetchPostingDetail, formatSalary, formatYears, monogram } from '../api'
+import type { DraftKind, DraftStatus, DraftSummary, Posting } from '../types'
+import CraftMenu from './CraftMenu'
+import type { CraftChoice } from './CraftMenu'
 
 interface Props {
   posting: Posting
   onClose: () => void
+  onCraft?: (choice: CraftChoice, job: { company: string; job_title: string; url: string }) => void
+  onOpenDraft?: (draftId: string) => void
 }
 
-export default function JobDetailModal({ posting, onClose }: Props) {
+const KIND_LABEL: Record<DraftKind, string> = {
+  cover_letter: 'Cover letter', answers: 'Answers', note: 'Note', resume_tailoring: 'Resume',
+}
+const STATUS_PILL: Record<DraftStatus, [string, string]> = {
+  blank: ['pill pill-old', 'Blank'],
+  draft: ['pill pill-draft', 'Draft'],
+  approved: ['pill pill-ok', 'Approved'],
+  superseded: ['pill pill-old', 'Superseded'],
+}
+
+export default function JobDetailModal({ posting, onClose, onCraft, onOpenDraft }: Props) {
   const [description, setDescription] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [drafts, setDrafts] = useState<DraftSummary[] | null>(null)
+  const job = { company: posting.company, job_title: posting.title, url: posting.url }
+
+  useEffect(() => {
+    let stale = false
+    setDrafts(null)
+    fetchDrafts({ company: posting.company, job_title: posting.title, url: posting.url })
+      .then((r) => { if (!stale) setDrafts(r.drafts) })
+      .catch(() => { /* the line simply stays hidden */ })
+    return () => { stale = true }
+  }, [posting.company, posting.title, posting.url])
 
   useEffect(() => {
     let stale = false
@@ -73,15 +98,52 @@ export default function JobDetailModal({ posting, onClose }: Props) {
           )}
         </div>
 
+        {drafts && (
+          <div style={{
+            padding: '12px 24px', borderTop: '1px solid var(--border-1)', display: 'flex',
+            alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--text-3)',
+          }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: 'none' }}>
+              <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" />
+            </svg>
+            <span>Drafts for this job:</span>
+            {drafts.length === 0 && <b style={{ color: 'var(--ink)' }}>none yet</b>}
+            {drafts.map((d) => {
+              const [cls, label] = STATUS_PILL[d.status] ?? ['pill pill-old', d.status]
+              return (
+                <button key={d.id} disabled={!onOpenDraft} onClick={() => onOpenDraft?.(d.id)}
+                  title={onOpenDraft ? 'Open draft' : undefined}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 7, padding: '3px 4px 3px 10px',
+                    borderRadius: 20, border: '1px solid var(--border-2)', background: 'var(--bg-card)',
+                    color: 'var(--ink)', fontSize: 12.5, fontWeight: 600,
+                    cursor: onOpenDraft ? 'pointer' : 'default',
+                  }}>
+                  {KIND_LABEL[d.kind] ?? d.kind}
+                  {d.has_proposed && <span style={{ color: 'var(--amber-text)', fontWeight: 500 }}>· revision pending</span>}
+                  <span className={cls} style={{
+                    padding: '2px 8px', fontSize: 11,
+                    textDecoration: d.status === 'superseded' ? 'line-through' : undefined,
+                  }}>{label}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         <div style={{
           display: 'flex', gap: 11, padding: '14px 24px 20px',
-          borderTop: '1px solid var(--border-1)',
+          borderTop: '1px solid var(--border-1)', alignItems: 'center',
         }}>
           <button onClick={onClose} style={{
             flex: 'none', background: 'transparent', color: 'var(--text-3)',
             border: '1px solid var(--border-2)', padding: '10px 20px', borderRadius: 11,
             fontSize: 13.5, fontWeight: 600, cursor: 'pointer',
           }}>Close</button>
+          {onCraft && (
+            <CraftMenu job={job} variant="button" onCraft={(choice) => onCraft(choice, job)} />
+          )}
           <a href={posting.url} target="_blank" rel="noreferrer" style={{
             flex: 1, border: 'none', padding: '10px 20px', borderRadius: 11,
             fontSize: 13.5, fontWeight: 600, cursor: 'pointer', textAlign: 'center',

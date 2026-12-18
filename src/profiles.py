@@ -112,6 +112,10 @@ class ActiveProfile:
         return self.data_dir / "prep"
 
     @property
+    def drafts_dir(self) -> Path:
+        return self.data_dir / "drafts"  # one JSON per draft (src/drafts.py)
+
+    @property
     def resumes_dir(self) -> Path:
         return self.root / "resumes"  # tailored per-job artifacts
 
@@ -135,7 +139,7 @@ class ActiveProfile:
 
     def ensure_dirs(self) -> None:
         for d in (self.context_dir, self.data_dir, self.prep_dir,
-                  self.resumes_dir, self.runtime_dir):
+                  self.drafts_dir, self.resumes_dir, self.runtime_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 

@@ -151,8 +151,74 @@ def tailor_resume(company: str = "", job_title: str = "", url: str = "",
 
     Returns {slug, dir, docx_path, pdf_path, pdf_exported, edits_applied, note}.
     """
-    edits = edits or []
     doc = _open_base_document()
+    applied, errors = _apply_edits(doc, edits or [])
+
+    out_dir = job_dir(company, job_title, url)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    docx_path = out_dir / "resume.docx"
+    doc.save(str(docx_path))
+
+    pdf_path = out_dir / "resume.pdf"
+    pdf_ok, pdf_note = _export_pdf(docx_path, pdf_path)
+
+    return {"slug": out_dir.name, "dir": str(out_dir),
+            "docx_path": str(docx_path),
+            "pdf_path": str(pdf_path) if pdf_ok else None,
+            "pdf_exported": pdf_ok, "edits_applied": applied,
+            "edit_errors": errors,
+            "note": pdf_note if not pdf_ok else "tailored resume saved (docx + pdf)"}
+
+
+def regenerate_base_resume(edits: list | None = None) -> dict:
+    """Rebuild the profile's BASE resume.docx + resume.pdf from edit ops (the
+    /regenerate-resume skill plans them so the docx text matches the master
+    resume.txt). Same ops as tailor_resume, addressed by read_resume_template
+    indices; formatting is preserved.
+
+    Nothing is installed unless the PDF export succeeds: the edited docx and
+    its PDF are built in a staging dir, the current base files are backed up
+    to <data_dir>/resume_backups/<timestamp>-resume.{docx,pdf}, then both are
+    swapped in. resume.txt is never touched. Returns {installed, docx_path,
+    pdf_path, backup, edits_applied, edit_errors, note}."""
+    import os
+    import shutil
+    from datetime import datetime
+
+    prof = config.active_profile()
+    doc = _open_base_document()
+    applied, errors = _apply_edits(doc, edits or [])
+    stage = prof.data_dir / "resume_staging"
+    stage.mkdir(parents=True, exist_ok=True)
+    staged_docx, staged_pdf = stage / "resume.docx", stage / "resume.pdf"
+    doc.save(str(staged_docx))
+    pdf_ok, pdf_note = _export_pdf(staged_docx, staged_pdf)
+    if not pdf_ok:
+        return {"installed": False, "docx_path": None, "pdf_path": None,
+                "backup": None, "edits_applied": applied, "edit_errors": errors,
+                "note": f"not installed: PDF export failed ({pdf_note}); the "
+                        f"current resume.docx/pdf are unchanged"}
+    backups = prof.data_dir / "resume_backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    saved = []
+    for src in (prof.resume_docx, prof.resume_pdf):
+        if src.exists():
+            dest = backups / f"{ts}-{src.name}"
+            shutil.copy2(src, dest)
+            saved.append(str(dest))
+    os.replace(staged_docx, prof.resume_docx)
+    os.replace(staged_pdf, prof.resume_pdf)
+    shutil.rmtree(stage, ignore_errors=True)
+    return {"installed": True, "docx_path": str(prof.resume_docx),
+            "pdf_path": str(prof.resume_pdf), "backup": saved,
+            "edits_applied": applied, "edit_errors": errors,
+            "note": "base resume.docx + resume.pdf regenerated"}
+
+
+def _apply_edits(doc, edits: list) -> tuple[int, list]:
+    """Apply replace/delete ops (read_resume_template indices) to `doc` in
+    place. Returns (applied, errors)."""
     paras = list(_iter_paragraphs(doc))
     n = len(paras)
 
@@ -177,21 +243,7 @@ def tailor_resume(company: str = "", job_title: str = "", url: str = "",
             applied += 1
         else:
             errors.append(f"index {idx}: unknown op {op!r}")
-
-    out_dir = job_dir(company, job_title, url)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    docx_path = out_dir / "resume.docx"
-    doc.save(str(docx_path))
-
-    pdf_path = out_dir / "resume.pdf"
-    pdf_ok, pdf_note = _export_pdf(docx_path, pdf_path)
-
-    return {"slug": out_dir.name, "dir": str(out_dir),
-            "docx_path": str(docx_path),
-            "pdf_path": str(pdf_path) if pdf_ok else None,
-            "pdf_exported": pdf_ok, "edits_applied": applied,
-            "edit_errors": errors,
-            "note": pdf_note if not pdf_ok else "tailored resume saved (docx + pdf)"}
+    return applied, errors
 
 
 # --------------------------------------------------------------------------- #
@@ -554,8 +606,17 @@ def lint_text(text: str, kind: str = "answer", profile=None) -> dict:
     if kind == "cover_letter":
         return lint_cover_letter(text, profile)
     hard = _hard_dash(text)
-    return {"ok": not hard, "hard": hard, "soft": _style_warnings(text),
-            "word_count": len(text.split())}
+    soft = _style_warnings(text)
+    # `findings` mirrors lint_cover_letter's shape so the editor renders both
+    # the same way. TX-H01 = the dash rule (the only HARD answer rule); soft
+    # style warnings share TX-S01. Additive: hard/soft strings are unchanged.
+    m = re.search(COVER_LINT_RULES["dash_re"], text)
+    findings = [{"id": "TX-H01", "severity": "HARD", "message": h,
+                 "excerpt": _excerpt(text, m)} for h in hard]
+    findings += [{"id": "TX-S01", "severity": "SOFT", "message": s,
+                  "excerpt": ""} for s in soft]
+    return {"ok": not hard, "hard": hard, "soft": soft,
+            "word_count": len(text.split()), "findings": findings}
 
 
 # --------------------------------------------------------------------------- #

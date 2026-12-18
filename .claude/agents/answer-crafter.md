@@ -68,6 +68,9 @@ unquoted "0-to-1", runs of sentences starting with "I").
 
 Read-only. Never call browser tools (`open_job`, `read_form`, `fill_*`,
 `screenshot`) and never call `save_answer` (other agents run concurrently).
+Never call `create_draft` or `propose_revision` either, even if the tools are
+available: the calling skill owns every draft write (it puts your text into the
+user's review draft and handles approval). Return your drafts to the caller.
 `get_posting` / `get_job_text` only when the caller gave you a URL with no job
 text; in batch mode the JD is already in the prep file. Return a compact summary
 (counts by source/confidence, lint results, flags), not field dumps.

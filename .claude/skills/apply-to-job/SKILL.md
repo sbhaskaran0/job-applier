@@ -21,8 +21,11 @@ In an **autonomous run** the goal is to execute end to end with **no manual
 validation** — decide the answers, fill, and **submit where possible** — while
 staying cheap. It changes exactly three things, called out inline below:
 - **Step 3 / Step 5** — do not pause for approval on crafted or `review`-history
-  answers; fill them yourself (still `save_answer` them). Only park (never ask,
-  never fabricate) a required field that has no honest, supportable answer.
+  answers: the job's answers draft is created **pre-approved**
+  (`create_draft(..., status="approved")`, recorded as actor "autonomous", so
+  the user can inspect it afterwards) and you fill from it. Only park (never
+  ask, never fabricate) a required field that has no honest, supportable
+  answer.
 - **Step 7** — submit without waiting for an explicit user "submit".
 
 It **does NOT** relax any of these — keep them exactly as in the default flow:
@@ -92,9 +95,34 @@ issue any genuinely independent calls together in a single message.
      to **craft** an answer in the `preferences.md` voice (concise, specific,
      results-oriented, first person). Drafting is done by the `answer-crafter`
      subagent (see step 5), not inline.
+
+   **Short fields reuse history by EXACT match only.** `resolve_fields`'
+   `history` rows (and the `history_top` / `alternatives` it attaches) come
+   from a fuzzy similarity search. That is fine for essays, but for a **short
+   field** (anything that is not multi-line free text: demographic,
+   eligibility, factual, closed-choice, short text) a fuzzy match is never
+   reused. For each short field that came back `history` (either confidence),
+   call `find_exact_answer(label)`: it returns only past answers whose
+   normalized label equals this one ("Country*" == "Country"), each with its
+   `scope` and `alternates`.
+   - A match with scope `evergreen`, or `company` for THIS company → treat it
+     like a `profile` value (fill it in step 4, bare-value rule applied).
+   - A match with scope `conditional`, or `company` for another employer →
+     gated: it goes in the answers draft as `source: "confirm"` (step 5).
+   - `[]` → **discard the fuzzy value**. A closed field becomes a `choice`
+     (pick the option on its merits; never copy `history_top`); an open short
+     field goes through the context craft as a gated short value (`confirm`),
+     or, when there is no honest answer, `need` (required) / left empty
+     (optional).
+   Never use `search_history` to fill a short field. The classic near miss: a
+   saved "...without visa sponsorship..." answer is NOT an answer to "Will you
+   now or in the future require visa sponsorship?".
 4. **Fill the confident ones in one call** — assemble `[{index, value}, ...]`
-   for all `profile` and confidence-`high` `history` rows and call
-   **`fill_many`** once.
+   for all `profile` rows, short fields confirmed by an exact evergreen /
+   same-company match (above), and `choice` rows, and call **`fill_many`**
+   once. Essays (multi-line free text) are **not** filled here, even a
+   confidence-`high` history essay: every essay goes through the answers draft
+   in step 5.
    - Apply the **style rules** while assembling values (strip demographic/
      eligibility answers to a bare value; map to the matching `select`/`radio`/
      `checkbox` option, e.g. work-auth "Yes"). Skip EEO/self-ID fields unless
@@ -180,8 +208,10 @@ issue any genuinely independent calls together in a single message.
      whose file input stays mounted, one resume re-upload is fine. Any other
      error (e.g. "index is not a cover slot") means flag it and do not retry. If no tailored cover letter exists, only fill a cover-letter
      field if the user asks.
-5. **Craft + gate the rest** — for `context` rows, `review`-confidence history
-   rows, and anything uncertain:
+5. **Craft, then gate everything in ONE answers draft** — for every essay
+   (multi-line free-text field), `context` rows, `review`-confidence history
+   rows, short fields gated by the exact-match rule (step 3), and anything
+   uncertain:
    - **Who drafts:** any non-verbatim answer (essay, cover letter, "why us",
      `review` adaptation) is drafted by spawning the **`answer-crafter`** subagent
      (`subagent_type: "answer-crafter"`, `model: "opus"`), passing it the field
@@ -190,25 +220,64 @@ issue any genuinely independent calls together in a single message.
      rules (see `.claude/agents/answer-crafter.md`). Either way, run
      **`lint_text`** (`kind="cover_letter"` for letters) on each draft and fix
      HARD failures (em dashes, typed letterhead, stale contact details) before
-     showing or filling it.
-   - **Auto-fill** (add to a `fill_many` batch) only factual, well-supported
-     answers.
-   - **Pause and ask the user** — show the field, your draft, and the source —
-     for open-ended essays you crafted, `review` history adaptations,
-     weak-context drafts, or anything you're unsure of. Fill (via `fill_many`)
-     only after they approve or edit.
-     **(Autonomous run:** do **not** pause — craft the answer yourself (honest,
-     grounded in profile/history/context, style rules applied) and fill it via
-     `fill_many`, then `save_answer` it. Never fabricate to fill a gap: a
-     **required** field with no honest, supportable answer is left unfilled and
-     **flagged/parked** for the user at Step 6, not guessed at.)
-   - After the user approves or edits a crafted **or adapted** answer (or, in an
-     autonomous run, once you've filled it), call
-     `save_answer(question, final_answer, scope, company)` so the refined
-     version is reused next time. Classify `scope` honestly: `evergreen`
-     (stable fact, safe to auto-fill anywhere), `company` (tailored to this
-     employer — pass `company`), `conditional` (role/location/time-dependent —
-     always re-reviewed).
+     it goes into the draft. The subagent returns text; **you** own the draft
+     write (it never calls `create_draft` / `propose_revision`).
+   - **One draft per job, never one per question.** Call
+     `create_draft(kind="answers", company, job_title, url, content=...)` once,
+     with the same job identity as every other call:
+     - `essays`: **every** essay field on the form, each `{label (verbatim),
+       limit_words (only if the form states one, else null), text, source,
+       required}`; `source` is `crafted` for a new draft, `history` for an
+       adapted past answer. Keys are derived server-side from the label
+       (`data.label_key`, the prep-sheet normalisation); you may omit `key`.
+     - `short`: the short fields that need the user, each `{label, value,
+       source, options?, alternates?, required}`: `confirm` for an exact match
+       with conditional / other-company scope or a crafted short value (value
+       filled in), `need` for a **required** field with no honest answer
+       (value ""). Fields already filled in step 4 need not be listed. Leave
+       out optional fields you have no answer for: a `need` item blocks
+       approval until the user answers it.
+     A tailored cover letter is not part of this draft (it comes from
+     `/tailor-application` via `get_job_artifacts`).
+   - Post **one line** ("Answers for <company> are ready to review: 3 essays,
+     1 field needs you.") and **end your turn: wait**. Never print the essays
+     in chat; the draft card is the review surface. The browser tab stays open
+     and filled with the step-4 values meanwhile.
+   - **`[approved] draft <id> v<n>`** → `get_draft(<id>)` and fill from its
+     **current** content (it includes the user's edits): map each essay /
+     short item to its field by label (`data.label_key` of the form label ==
+     the item's `key`), then one `fill_many`, checked exactly as in step 4.
+     Approval already saved every essay to history (scope `company`) and every
+     short answer the user typed (scope `evergreen`), and wrote the job's prep
+     sheet: **do not `save_answer` those again.**
+   - **`[changes requested] draft <id> v<n>: <instruction>`** → `get_draft(<id>)`,
+     revise **from its current content** (never your earlier text) per the
+     instruction (same `answer-crafter` route and `lint_text`), then
+     `propose_revision(<id>, based_on=<n>, content=<the whole page>,
+     note=<one line>)` and **wait again**. `mode: "proposed"` means the user
+     had edited after v<n> and will review your change item by item.
+   - **Terminal use (no Applyer web UI):** the user may reply in plain text:
+     "approve", or the changes they want. Changes go through `get_draft` →
+     revise → `propose_revision(based_on=<current version>)` → wait, as
+     above; if they ask to see the answers, print them from `get_draft` on
+     request. A plain-text approval does **not** approve the draft in the store
+     (approval is a UI action, never an agent tool), so nothing was saved: fill
+     from `get_draft`, then call `save_answer(question, final_answer, scope,
+     company)` for each crafted or adapted answer yourself. Classify `scope`
+     honestly: `evergreen` (stable fact, safe to auto-fill anywhere),
+     `company` (tailored to this employer — pass `company`), `conditional`
+     (role/location/time-dependent — always re-reviewed).
+   - **(Autonomous run:** do **not** wait. Craft every answer yourself (honest,
+     grounded in profile/history/context, style rules applied) and call
+     `create_draft(kind="answers", ..., status="approved")`: it lints and, when
+     clean, approves at once (actor "autonomous") and saves the answers to
+     history, so no `save_answer` is needed. Leave out any required field with
+     no honest, supportable answer (no `need` items): it is left unfilled and
+     **flagged/parked** at Step 6, never guessed at. If the result carries
+     `approval_blocked`, fix the `lint` HARD findings and `create_draft` once
+     more with `status="approved"` (it supersedes the blocked one); still
+     blocked → leave those fields unfilled and flag them. Then `get_draft` and
+     fill as above.)
 6. **Review — verify cheaply, and flag what looks wrong instead of fixing it.**
    Re-read the DOM with `read_form(values_only=True)` (lean payload — just
    `{index, kind, label, current_value}`, no option lists to re-send) and
@@ -248,7 +317,8 @@ issue any genuinely independent calls together in a single message.
    flagged.
 7. **Submit** — call `submit_application(company=..., job_title=...)` **only
    after the user explicitly says to submit.** Never auto-submit; this is
-   destructive and always gated, regardless of confidence.
+   destructive and always gated, regardless of confidence. An `[approved]`
+   answers draft is approval of the answers, **not** submit consent.
    **(Autonomous run:** submit **without** waiting for that explicit "submit" —
    this is the one place autonomous mode acts on its own. But autonomous is
    **auto-submit, not force-submit**: every verification, spam-reject, and park
@@ -667,5 +737,10 @@ add new rules here.)
 
 ## Rules
 - Prefer stored truth over invention: profile → history → context, in that order.
+  For short fields "history" means `find_exact_answer` only, never a fuzzy
+  `search_history` / `resolve_fields` match.
+- Gated answers are reviewed as ONE `answers` draft per job; never print them
+  in chat for approval, and fill them only after `[approved]` (or a plain-text
+  "approve" in the terminal), from `get_draft`'s current content.
 - Never fabricate facts (dates, titles, numbers) not present in the materials.
 - Keep the browser open at the review step so the user can inspect before submit.

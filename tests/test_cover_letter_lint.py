@@ -191,7 +191,9 @@ def test_letterhead_fields():
 
 
 def test_template_not_in_voice_corpus():
-    real = config.CONTEXT_DIR
+    # CONTEXT_DIR is a LAZY per-profile attribute (config.__getattr__):
+    # "restoring" it by assignment would pin the real profile's path for every
+    # later test, so the override is removed with del instead.
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         (d / "cover_letter_template.md").write_text("TEMPLATE RULES", encoding="utf-8")
@@ -200,7 +202,7 @@ def test_template_not_in_voice_corpus():
         try:
             ex = tailor.cover_letter_examples()
         finally:
-            config.CONTEXT_DIR = real
+            del config.CONTEXT_DIR
     names = [i["name"] for i in ex["cover_letters"] + ex["responses"] + ex["writing_samples"]]
     assert names == ["cover_letter_acme.txt"], names
 
@@ -283,7 +285,7 @@ def test_docx_template_fill_and_fallback():
 
 
 def test_save_blocked_writes_nothing_and_saved_shape():
-    real = (config.load_user_profile, config.RESUMES_DIR, tailor._export_pdf,
+    real = (config.load_user_profile, tailor._export_pdf,
             config.cover_letter_template_docx)
     with tempfile.TemporaryDirectory() as td:
         config.load_user_profile = lambda: dict(PROFILE)
@@ -300,8 +302,9 @@ def test_save_blocked_writes_nothing_and_saved_shape():
             if _docx():
                 assert (Path(ok["dir"]) / "cover_letter.docx").exists()
         finally:
-            (config.load_user_profile, config.RESUMES_DIR, tailor._export_pdf,
+            (config.load_user_profile, tailor._export_pdf,
              config.cover_letter_template_docx) = real
+            del config.RESUMES_DIR  # lazy attribute: never pin it by assignment
 
 
 if __name__ == "__main__":

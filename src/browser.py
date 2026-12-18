@@ -2059,9 +2059,11 @@ class BrowserSession:
 
     async def open_job(self, url: str, new_tab: bool = False,
                        company: str = "") -> dict:
-        # Start of an apply session: refresh resume.txt from resume.pdf so the
-        # reasoning text matches the document that gets uploaded.
-        resume_synced = config.sync_resume_text_from_pdf()
+        # resume.txt is the user's MASTER copy (edited in Applyer's Resume
+        # page; resume.pdf is regenerated from it). This used to re-extract
+        # resume.txt from a newer resume.pdf at the start of every apply
+        # session, which would silently discard the user's edits, so it no
+        # longer touches resume.txt at all.
         await self._ensure()
         # Open in a NEW tab when asked (batch mode keeps every filled form
         # alive) or when there is no usable active tab; otherwise reuse the
@@ -2089,7 +2091,6 @@ class BrowserSession:
         fields = await self.read_form()
         return {"url": url, "title": title, "detected_ats": ats,
                 "tab_id": self.active_id,
-                "resume_synced": resume_synced,
                 "intervention": intervention, "fields": fields,
                 "note": ("intervention + fields are included — no need to call "
                          "check_for_intervention or read_form again unless the "

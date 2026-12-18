@@ -175,17 +175,18 @@ def credential(service: str, field: str):
 
 
 def sync_resume_text_from_pdf() -> bool:
-    """If a resume.pdf exists and is newer than resume.txt, extract its text and
-    (over)write resume.txt so the reasoning text stays in sync with the document
-    that is actually uploaded. Returns True if the sync happened. No-op when
-    there is no PDF, it yields no extractable text, or resume.txt is already
-    current — leaving a hand-written resume.txt untouched."""
+    """ONBOARDING ONLY: when the profile has a resume.pdf but no resume.txt
+    yet, extract the PDF's text into resume.txt. Returns True if it wrote.
+
+    resume.txt is the user's MASTER copy (edited in the Resume page; the PDF
+    is regenerated from it by /regenerate-resume), so this never overwrites an
+    existing resume.txt, however new the PDF is. It used to re-sync whenever
+    the PDF was newer, and open_job called it at the start of every apply
+    session, which would have silently discarded the user's edits."""
     prof = profiles.active()
     pdf = prof.resume_pdf
-    if not pdf.exists():
-        return False
     txt = prof.resume_txt
-    if txt.exists() and txt.stat().st_mtime >= pdf.stat().st_mtime:
+    if not pdf.exists() or txt.exists():
         return False
     text = extract_pdf_text(pdf)
     if not text.strip():

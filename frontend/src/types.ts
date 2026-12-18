@@ -1,4 +1,5 @@
-export type Page = 'chat' | 'postings' | 'applications' | 'profile' | 'connections'
+export type Page =
+  | 'chat' | 'postings' | 'applications' | 'documents' | 'history' | 'profile' | 'connections'
 
 export interface Posting {
   company: string
@@ -191,4 +192,198 @@ export interface ChatMessage {
   role: 'user' | 'agent'
   text?: string
   run?: RunCard
+  /* A draft card: ids only, the card fetches /api/drafts/{id} itself. */
+  draft?: { id: string; event: 'created' | 'revised' }
 }
+
+/* ---- Document workspace: drafts (src/drafts.py) ---- */
+export type DraftKind = 'cover_letter' | 'answers' | 'note' | 'resume_tailoring'
+export type DraftStatus = 'blank' | 'draft' | 'approved' | 'superseded'
+export type EssaySource = 'not_started' | 'crafted' | 'history' | 'agent_edit' | 'user'
+export type ShortSource = 'exact' | 'confirm' | 'typed' | 'need'
+
+export interface DraftJob {
+  company: string
+  job_title: string
+  url: string
+  slug: string
+}
+
+export interface Essay {
+  key: string
+  label: string
+  limit_words: number | null
+  text: string
+  source: EssaySource
+  required?: boolean
+  provenance?: string
+}
+
+export interface ShortField {
+  key: string
+  label: string
+  value: string
+  source: ShortSource
+  options?: string[]
+  alternates?: string[]
+  required?: boolean
+  matched_question?: string
+}
+
+export interface ResumeChange {
+  op: string
+  index?: number
+  before?: string
+  after?: string
+  label?: string
+}
+
+export interface DraftContent {
+  text?: string                       // cover_letter (body only, no letterhead)
+  markdown?: string                   // note
+  essays?: Essay[]                    // answers
+  short?: ShortField[]                // answers
+  changes?: ResumeChange[]            // resume_tailoring
+  pdf_path?: string                   // resume_tailoring
+}
+
+export interface DraftVersion {
+  v: number
+  author: 'agent' | 'user'
+  created_at: string
+  note: string
+  based_on: number | null
+  content: DraftContent
+}
+
+export interface DraftApproval {
+  at: string
+  version: number
+  actor: 'user' | 'autonomous'
+  override_rules: string[]
+  consumed_at: string | null
+}
+
+export interface ProposedRevision {
+  based_on: number
+  content: DraftContent
+  note: string
+  created_at: string
+  /* 'user' = my own edits parked by a save conflict ("Compare and merge") */
+  author: 'agent' | 'user'
+}
+
+export interface Draft {
+  id: string
+  kind: DraftKind
+  job: DraftJob | null
+  status: DraftStatus
+  origin: 'agent' | 'blank' | 'template'
+  autonomous: boolean
+  current_version: number
+  versions: DraftVersion[]
+  proposed: ProposedRevision | null
+  approval: DraftApproval | null
+  created_at: string
+  updated_at: string
+  superseded_by?: string
+}
+
+export interface DraftStats {
+  word_count?: number
+  essays_total?: number
+  essays_done?: number
+  short_total?: number
+  short_need?: number
+  short_confirm?: number
+  changes?: number
+}
+
+export interface DraftSummary {
+  id: string
+  kind: DraftKind
+  job: DraftJob | null
+  status: DraftStatus
+  origin: 'agent' | 'blank' | 'template'
+  autonomous: boolean
+  current_version: number
+  approval: DraftApproval | null
+  created_at: string
+  updated_at: string
+  has_proposed: boolean
+  stats: DraftStats
+}
+
+export interface LintFinding {
+  id: string                          // CL-H05, CL-S07, TX-H01, TX-H02, TX-S01
+  severity: 'HARD' | 'SOFT'
+  message: string
+  excerpt: string
+  key?: string                        // answers: which essay
+}
+
+export interface LintResult {
+  ok: boolean
+  hard: string[]
+  soft: string[]
+  findings: LintFinding[]
+  blocking?: string[]                 // approval only: not overridable
+  word_count?: number
+  paragraphs?: number
+}
+
+export interface HistoryRow {
+  id: number
+  question: string
+  answer: string
+  key: string
+  scope: 'evergreen' | 'company' | 'conditional'
+  company: string
+  date: string
+  alternates: string[]
+  is_essay: boolean
+}
+
+export interface ExactMatch {
+  question: string
+  answer: string
+  scope: 'evergreen' | 'company' | 'conditional'
+  company: string
+  date: string
+  alternates: string[]
+}
+
+export interface PastLetter {
+  id: string
+  kind: 'sent' | 'voice'
+  name: string
+  company: string
+  job_title: string
+  date: string
+  text: string
+  word_count: number
+}
+
+export interface DocumentFile {
+  name: string
+  group: 'About you' | 'Past answers' | 'Examples and samples'
+  ext: 'md' | 'txt' | 'pdf'
+  size: number
+  mtime: number
+  editable: boolean
+}
+
+export interface ResumeStatus {
+  txt_mtime: number | null
+  pdf_mtime: number | null
+  pdf_stale: boolean
+  has_docx: boolean
+}
+
+export type AssistTarget =
+  | { paragraph: number }
+  | { essay_key: string }
+  | { whole: true }
+  | { document: true }
+
+export type AssistSource = 'posting' | 'background' | 'stories' | 'template' | 'voice' | 'history'

@@ -7,7 +7,8 @@ description: Batch-apply queue mode — apply to N queued jobs with parallel pre
 
 Apply to every queued job with **one** approval interaction. The
 "never auto-submit" rule still holds: explicit per-job submit consent is
-collected — once, upfront, for the whole queue (Stage C). After that gate the
+collected — once, upfront, for the whole queue (Stage C, which in the Applyer
+UI is the **Batch review** screen over each job's drafts). After that gate the
 run is autonomous: anything unexpected **parks the job and continues**; you
 never prompt mid-run.
 
@@ -23,8 +24,10 @@ If the argument **begins with** a bare `autonomous` token (also `auto` /
 `--autonomous`), **strip it**, set an "autonomous run" flag, and treat the
 remainder as the normal queue of URLs. In an autonomous run the **single
 change** is: **Stage C is skipped** — there is no upfront approval, no submit
-consent to collect. Every `review` answer is auto-approved and every job is
-granted submit consent. Everything else is identical, because the queue is
+consent to collect. Every `review` answer is auto-approved (the Stage B.5
+drafts are created pre-approved, actor "autonomous", so the user can inspect
+them afterwards) and every job is granted submit consent. Everything else is
+identical, because the queue is
 *already* built to run unattended after Stage C: park-don't-ask (Stages A/D),
 the JOB-24 submit verification, spam-reject → `manual_submission`, and the
 Stage E manual-submit hand-off all apply **unchanged**. Autonomous mode removes
@@ -148,6 +151,14 @@ number of multi-line/free-text fields (textarea / contenteditable / ARIA textbox
    **Prep digest** below carries everything Stage B actually needs; paste it into
    the prompt verbatim instead.
 
+**Sheet path = the prep path with `.json` → `.sheet.json`** (both are
+`<prep_dir>/<job-slug>...`, the slug coming from the receipt's
+`company` / `job_title` / `url`). Draft approval writes into exactly
+`<prep_dir>/<job-slug>.sheet.json` for the draft's job, so Stage B.5 must
+create each job's drafts with the **receipt's** `company`, `job_title` and
+`url` or the approved answers land in a different sheet. The inline lane
+writes its sheet at the same path.
+
 **Chunk-agent prompt template** (fill in the bracketed parts — give each agent
 its **list** of `{prep_path, sheet_path, company}` rows):
 
@@ -216,6 +227,8 @@ its **list** of `{prep_path, sheet_path, company}` rows):
 > - **Cover letter field:** follow `context/cover_letter_template.md` in the active
 >   profile (via `search_context` or `get_profile_paths`), and **never type the
 >   letterhead** (code renders it from the profile when the letter is saved).
+>   Mark that sheet row `"cover_letter": true` (it becomes the job's letter
+>   draft, not an essay).
 > - **Lint:** run `lint_text` on every free-text answer (`kind="cover_letter"` for
 >   letters) and fix every HARD failure before writing the sheet.
 >
@@ -230,51 +243,154 @@ its **list** of `{prep_path, sheet_path, company}` rows):
 >       "source": "profile|history|context",
 >       "confidence": "fill|review",
 >       "scope": "evergreen|company|conditional",
+>       "essay": true,
+>       "required": true,
+>       "limit_words": null,
 >       "notes": "why / provenance / anything odd"
 >     }
 >   },
->   "flags": ["required field X has no supportable answer", ...]
+>   "flags": ["\"<raw label>\": required, no supportable answer", ...]
 > }
 > ```
 >
-> Keys are the **normalized label**: lowercase, replace every non-alphanumeric
-> run with a single space, trim (`re.sub(r"[^a-z0-9 ]+", " ", label.lower()).strip()`
-> after collapsing whitespace). Confidence: `profile` values and `history`-high →
-> `"fill"`; everything crafted, adapted from another company, or conditional →
-> `"review"`.
+> Start every flag that concerns one field with that field's verbatim label in
+> double quotes, as above.
+>
+> `essay` is true for a multi-line free-text field (the prep field's
+> `multiline`), false otherwise; `required` copies the field's flag;
+> `limit_words` only when the form states a word limit, else null.
+> Keys are the **normalized label** (`data.label_key`): lowercase, replace every
+> character outside `[a-z0-9 ]` with a space, trim, then collapse every
+> whitespace run to a single space
+> (`" ".join(re.sub(r"[^a-z0-9 ]+", " ", label.lower()).split())`), so
+> "Country*" and "Country" both key to `country`. Answer drafts and exact
+> history matching use the same key. Confidence: `profile` values and
+> `history`-high → `"fill"`; everything crafted, adapted from another company,
+> or conditional → `"review"`. Keep `source: "history"` on every history-derived
+> row (the orchestrator re-checks short ones by exact match).
 > STRICT LIMITS: read-only. Use ONLY `resolve_fields`, `search_history`,
 > `search_context`, `get_profile_field`, `get_cover_letter_examples`, `lint_text`,
 > and Read/Write. Never call browser tools (`open_job`, `read_form`, `fill_*`,
 > `get_job_text`, `screenshot`) — the JD is already in each prep file — and never
-> call `save_answer` (other agents run concurrently).
+> call `save_answer` (other agents run concurrently) or `create_draft` /
+> `propose_revision` (the orchestrator owns draft writes).
 > Return a compact one-line-per-job summary (counts by source/confidence + any
 > flags), no field dumps.
 
-## Stage C — Consolidated approval (THE single gate)
+## Stage B.5 — Review drafts (orchestrator, inline)
 
-**Autonomous run:** skip this gate entirely. Do not stop or wait — auto-approve
-every `review` answer and grant submit consent to every job. Emit a brief
-**one-line-per-job plan** to the user (e.g. "Acme — PM: 14 auto-fill, 2 crafted,
-will submit · Beta — S&O: 11 auto-fill, 1 flag [salary], will submit") so the
-run stays legible, then proceed straight to Stage D. A job carrying a Stage B
-`flag` (a required field with no honest answer) is still filled as far as it
-honestly can be and **parked** at Stage D — never fabricated to clear the gate.
-(The rest of this section is the default, gated flow.)
+Turn each job's prep sheet into reviewable drafts: **one `answers` draft per
+job** (every question on one page) plus **one `cover_letter` draft** when the
+job has a crafted letter. You own these writes; Stage B agents never call
+`create_draft`. Read only the **sheets** (never the prep files: no JD in the
+main context). For each snapshotted job:
 
-Present one review for the whole queue, then **stop and wait for the user**:
+1. **Re-check short history rows by exact match.** For every non-essay row
+   with `source: "history"`, call `find_exact_answer(raw_label)` (fuzzy
+   history is never reused for a short / demographic field; a "...without visa
+   sponsorship..." answer is not an answer to "...require visa
+   sponsorship?"). Evergreen or same-company match → keep it (its answer,
+   bare-value rule applied) as `exact`. Conditional / other-company match →
+   `confirm`. `[]` → the fuzzy value is dropped: a required field becomes a
+   `need` item, an optional one is left out; in both cases **rewrite the
+   sheet row** to `"answer": "", "confidence": "review"` so Stage D can never
+   fill the fuzzy value.
+2. **Build the content** (keys are derived from `label` server-side with
+   `data.label_key`, the same normalisation as the sheet keys):
+   - `essays`: rows with `essay: true` (except the cover letter), each
+     `{label: raw_label, text: answer, limit_words, required, source:
+     "crafted" for a context craft, "history" for an adapted past answer}`.
+   - `short`: every other row: `profile` values and step-1 exact matches →
+     `exact`; `review` rows (crafted, conditional or other-company) →
+     `confirm`; plus one `need` item (value "") per flag naming a required
+     field (`"<raw label>": ...`).
+3. **Create the drafts** with the **receipt's** `company`, `job_title`, `url`
+   (so approval writes into this job's `.sheet.json`):
+   `create_draft(kind="answers", company, job_title, url, content)`; and,
+   when a row is marked `cover_letter: true` and `get_job_artifacts` shows no
+   tailored letter yet, `create_draft(kind="cover_letter", company, job_title,
+   url, content={"text": <that answer>})`. Record each job's draft ids in the
+   manifest.
+4. **Autonomous run:** pass `status="approved"` on both calls: each draft is
+   linted and approved at once (actor "autonomous"), which writes its answers
+   into the sheet as `confidence: "fill"`, saves them to history and saves the
+   letter to `resumes/<slug>/`. Leave out `need` items (they would block
+   approval; those required fields park the job at Stage D). A result with
+   `approval_blocked` → fix its `lint` HARD findings and `create_draft` once
+   more (it supersedes the blocked draft); still blocked → those answers stay
+   `review` and the job parks at Stage D on them.
 
-- Per job: every `confidence:"review"` answer (question → draft → source),
-  plus all `flags` (unanswerable required fields, odd widgets).
+Never print essay or letter text in chat at this stage: the drafts are the
+review surface.
+
+## Stage C — Consolidated approval: the Batch review (THE single gate)
+
+**Autonomous run:** skip this gate entirely. Do not stop or wait — the drafts
+are already approved (Stage B.5) and every job is granted submit consent. Emit
+a brief **one-line-per-job plan** to the user (e.g. "Acme — PM: 14 auto-fill,
+2 crafted, will submit · Beta — S&O: 11 auto-fill, 1 flag [salary], will
+submit") so the run stays legible, then proceed straight to Stage D. A job
+carrying a Stage B `flag` (a required field with no honest answer) or a
+still-blocked draft is filled as far as it honestly can be and **parked** at
+Stage D — never fabricated to clear the gate. (The rest of this section is the
+default, gated flow.)
+
+Post one compact summary for the whole queue, then **stop and wait for the
+user**. In the Applyer UI the review itself happens on the **Batch review**
+screen: one job at a time, all of that job's answers on one page, a per-job
+submit-consent switch. Your message carries counts, never answer text:
+
+- Per job: company, role, essays / to confirm / needs you counts, `flags`
+  (odd widgets, unanswerable fields), whether a letter draft exists.
 - Workday: the tenants Stage A signed in to or created an account on, and any
   job parked on auth with what the user must do (see **Workday flow (batch)**).
-- `confidence:"fill"` rows as a one-line count per job (e.g. "14 profile
-  fields auto-fill"), not itemized.
-- Ask for: edits/approvals to the review answers, and **explicit submit
-  consent per job** — "submit all", "submit 1 and 3", or "fill but don't
-  submit N".
+- Jobs parked at Stage A, with the reason.
+- Ask the user to review each job's drafts and give **explicit submit consent
+  per job**.
 
-Nothing proceeds without this response. A job without submit consent is
-filled and left open for manual review, never submitted.
+While waiting, route each incoming message:
+
+- `[approved] draft <id> v<n>` → acknowledge in one line and keep waiting.
+  Do **not** call `get_draft` yet (reading an approved draft makes the
+  approval final; the user can still undo it until consent).
+- `[changes requested] draft <id> v<n>: <instruction>` → `get_draft(<id>)`,
+  revise **from its current content** (never your earlier text): essays and
+  letters via one `answer-crafter` spawn (`model: "opus"`, given that job's
+  `prep_path` for the JD), `lint_text`, then `propose_revision(<id>,
+  based_on=<n>, content=<the whole page / letter>, note=<one line>)`. Wait
+  again.
+- **The consent message** from the Batch review:
+  `[batch consent] submit: <job-slug>, ...; fill only: <job-slug>, ...`
+  (either list may be `none`). This ends Stage C. For every job:
+  `list_drafts(company, job_title, url, status="blank,draft,approved")` (the
+  receipt's identity; superseded drafts excluded) and check that its answers
+  draft (and letter draft, if any) has `status: "approved"`; then `get_draft` each
+  approved draft (approval has already written the answers into the job's
+  sheet as `confidence: "fill"`, saved them to history, and saved the letter
+  under `resumes/<slug>/`).
+  - drafts approved **and** listed under `submit` → Stage D with submit.
+  - drafts approved, listed under `fill only` (or not listed) → Stage D, fill
+    and leave open, never submitted.
+  - any draft of the job not approved → **park** ("drafts not approved"),
+    never filled with unapproved answers and never submitted, whatever the
+    consent says.
+
+**Terminal use (no Applyer web UI), and the text fallback.** The user may
+answer in plain text instead: edits, "approve all" / "approve 1 and 3", and
+submit consent ("submit all", "submit 1 and 3", "fill but don't submit N").
+If they ask to see the answers, print each job's `confirm` / `need` items and
+essays from `get_draft` (question → answer → source), as this gate used to.
+Changes go through `get_draft` → revise → `propose_revision(based_on=<current
+version>)`. A plain-text approval does **not** approve drafts in the store
+(approval is a UI action, never an agent tool), so nothing was materialised:
+for each approved job, write its draft's current content into its sheet
+yourself (every essay and short item under its key, `confidence: "fill"`), and
+`save_cover_letter(company, job_title, url, text)` an approved letter (fix
+HARD lint failures with the user; `force=True` only with their explicit OK).
+Those answers are then `save_answer`'d at Stage D step 8 as before.
+
+Nothing proceeds without the consent response. A job without submit consent
+is filled and left open for manual review, never submitted.
 
 ## Stage D — Serial fill + submit (zero prompts)
 
@@ -286,7 +402,11 @@ For each approved job, in order:
    returned `tab_id`. A Workday job lands on its job page again: walk entry +
    auth first (**Workday flow (batch)**), then map onto the form's `fields`.
 2. Map prep-sheet answers to indexes by **normalized label** (same
-   normalization). Unmatched sheet keys: try token-subset matching; a
+   normalization, `data.label_key`). Fill only rows with `confidence:
+   "fill"` (approval turned every approved answer into `fill`; a `review` row
+   left over was never approved and is never filled). A cover-letter
+   text field is filled from `get_job_artifacts(...).cover_letter_text` (the
+   approved letter). Unmatched sheet keys: try token-subset matching; a
    leftover **required** form field not covered by the sheet → **park**.
 3. `fill_many` the mapped batch (style rules already applied at prep time).
    Check every row's `verified` key, not just `status`: `verified:true` means
@@ -354,9 +474,10 @@ For each approved job, in order:
    default.
 6. `check_for_intervention()` — real visible CAPTCHA → **park**. A non-Workday
    login page → **park** ("needs manual sign-in").
-7. `submit_application(company=..., job_title=...)` — only for jobs with
-   Stage C submit consent. `status:"attempted"` → **park** (do NOT retry the
-   click blindly; note the URL for manual follow-up). `attempted` is never
+7. `submit_application(company=..., job_title=...)` — only for jobs whose
+   drafts are approved **and** that have Stage C submit consent.
+   `status:"attempted"` → **park** (do NOT retry the click blindly; note the
+   URL for manual follow-up). `attempted` is never
    sent to the Chrome fallback pass automatically: the application may already
    have gone through, so verify (confirmation page or email) first.
    **Do not trust the returned status alone** (JOB-24: the form-disappearance
@@ -380,9 +501,12 @@ For each approved job, in order:
    browser; the open tab is a filled reference to copy from. Lowering the score
    before any resubmit matters: keep gimmick free-text answers short (style rule
    5) and don't machine-gun submits.
-8. On verified `status:"submitted"`: `save_answer` each approved
-   crafted/adapted answer with its `scope` (+ `company` when company-scoped),
-   then `close_tab(tab_id)` so the window narrows to just the unfinished jobs.
+8. On verified `status:"submitted"`: answers approved through a draft (in the
+   UI, or pre-approved in an autonomous run) were already saved to history by
+   the approval, so do not `save_answer` them again; only after a terminal
+   plain-text approval (Stage C fallback) `save_answer` each approved
+   crafted/adapted answer with its `scope` (+ `company` when company-scoped).
+   Then `close_tab(tab_id)` so the window narrows to just the unfinished jobs.
    Serial stage — writes are safe here.
 
 **Park-don't-ask:** parking = record `{tab_id, url, company, stage, reason}`,
@@ -424,9 +548,12 @@ single-page form:
    every index from the page you just left is now invalid; resolve only
    against this new `fields`. Run `resolve_fields` on it **inline in the main
    context** (the same inline lane as Stage B step 1, not a subagent — a page
-   discovered mid-run has no prep file) and `fill_many` the `profile`,
-   history-`high`, and `choice` rows. **Park** if any row on the new page is
-   `context` or `review` (needs crafting or approval) — Stage C's consent
+   discovered mid-run has no prep file) and `fill_many` the `profile` and
+   `choice` rows, plus `history` rows that `find_exact_answer(label)` confirms
+   with an evergreen / same-company match (a fuzzy history match on a short
+   field is never filled). **Park** if any row on the new page is
+   `context` or `review`, or a history row without that exact match (needs
+   crafting or approval) — Stage C's consent
    covered only the page the user actually reviewed, never a page they never
    saw. **(Autonomous run:** there is no consent to exceed — craft that page's
    rows with one `answer-crafter` spawn, `lint_text`, fill, `save_answer`.)

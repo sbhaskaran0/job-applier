@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from mcp.server.mcpserver import MCPServer
 
-from . import browser, config, context, data, store, tailor, technical
+from . import browser, config, context, data, drafts, store, tailor, technical
 from .providers import watchlist as wl
 
 mcp = MCPServer("job-applier")
@@ -25,7 +25,7 @@ mcp = MCPServer("job-applier")
 async def open_job(url: str, new_tab: bool = False, company: str = "") -> dict:
     """Open a job posting / application page in the live browser (non-headless,
     so the user can watch). One-shot: returns {title, detected_ats, tab_id,
-    resume_synced, intervention:{blocked,signals,message}, fields:[...]} — i.e.
+    intervention:{blocked,signals,message}, fields:[...]} — i.e.
     it ALSO runs the CAPTCHA/intervention check and reads the form, so you don't
     need separate check_for_intervention / read_form calls right after opening.
 
@@ -489,8 +489,8 @@ async def snapshot_job(url: str, company: str = "", out_dir: str = "") -> dict:
     `auth_status`; any auth result other than "authenticated" parks with
     park_reason "<auth_status>: <message_excerpt>". Snapshotting fills no
     application answers (only, on that path, the account login), so the active tab
-    is reused (no new_tab); resume.txt is re-synced from resume.pdf as a harmless
-    side effect of open_job.
+    is reused (no new_tab). open_job no longer touches resume.txt (it is the
+    user's master copy).
 
     Writes `<out_dir or the active profile's prep dir>/<job-slug>.json`:
       {url, company, job_title, ats, snapshot_at, fields, jd_text}
@@ -641,7 +641,8 @@ def get_profile_paths() -> dict:
     """Return the resolved filesystem paths of the ACTIVE profile — skills call
     this instead of guessing repo-relative personal paths (personal data lives
     under profiles/<id>/, not the repo root). Returns {profile_id, root,
-    context_dir, data_dir, prep_dir, resumes_dir, runtime_dir, screenshot_dir}
+    context_dir, data_dir, prep_dir, drafts_dir, resumes_dir, runtime_dir,
+    screenshot_dir}
     as absolute path strings. screenshot_dir (same as runtime_dir) is where
     screenshots and other transient run files belong."""
     prof = config.active_profile()
@@ -651,6 +652,7 @@ def get_profile_paths() -> dict:
         "context_dir": str(prof.context_dir),
         "data_dir": str(prof.data_dir),
         "prep_dir": str(prof.prep_dir),
+        "drafts_dir": str(prof.drafts_dir),
         "resumes_dir": str(prof.resumes_dir),
         "runtime_dir": str(prof.runtime_dir),
         "screenshot_dir": str(prof.runtime_dir),
@@ -903,6 +905,19 @@ def tailor_resume(company: str = "", job_title: str = "", url: str = "",
 
 
 @mcp.tool()
+def regenerate_base_resume(edits: list[dict] | None = None) -> dict:
+    """Rebuild the profile's BASE resume.docx + resume.pdf (the default upload)
+    so the docx matches the user's master resume.txt. `edits` = the same ops
+    as tailor_resume ({"op": "replace", "index": N, "text": "..."} /
+    {"op": "delete", "index": N}), addressed by read_resume_template indices;
+    formatting is preserved. Installs nothing unless the PDF export succeeds;
+    the previous docx/pdf are backed up under <data_dir>/resume_backups/.
+    Never touches resume.txt. Used by /regenerate-resume. Returns {installed,
+    docx_path, pdf_path, backup, edits_applied, edit_errors, note}."""
+    return tailor.regenerate_base_resume(edits or [])
+
+
+@mcp.tool()
 def get_cover_letter_examples() -> dict:
     """Return the FULL text of the user's own writing from context/ as few-shot
     exemplars — the voice, sentence rhythm, and structure to MATCH when drafting
@@ -1047,6 +1062,115 @@ def add_company(url: str, name: str = "") -> dict:
     the site cannot be resolved without a network call this tool does not make.
     `python scripts/workday_bootstrap.py <company name>` finds it for you."""
     return wl.add_company(url, name or None)
+
+
+# --------------------------------------------------------------------------- #
+# Drafts (reviewable cover letters / answer pages; src/drafts.py)
+# --------------------------------------------------------------------------- #
+def _content_arg(content):
+    if isinstance(content, str):
+        try:
+            return json.loads(content) if content.strip() else None
+        except ValueError:
+            return None
+    return content
+
+
+def _draft_ref(d: dict) -> dict:
+    return {"draft_id": d["id"], "kind": d["kind"], "status": d["status"],
+            "version": d["current_version"]}
+
+
+@mcp.tool()
+def create_draft(kind: str, company: str = "", job_title: str = "", url: str = "",
+                 content: dict | None = None, status: str = "draft",
+                 origin: str = "agent", note: str = "") -> dict:
+    """Create a reviewable draft the user sees as a card in the Applyer chat
+    and edits in a modal. Never print the draft text in chat: the card is the
+    review surface.
+
+    kind and its `content` shape:
+      - "cover_letter": {"text": "<salutation ... sign-off, NO letterhead>"}
+      - "answers": {"essays": [{"key", "label", "limit_words", "text",
+            "source": not_started|crafted|history}],
+          "short": [{"key", "label", "value", "source": exact|confirm|need,
+            "options"?}]}   keys = normalized label (data.label_key). ONE
+          answers draft per job holds every question.
+      - "note": {"markdown": "..."}
+      - "resume_tailoring": {"changes": [{"op","index","before","after","label"}],
+          "pdf_path": "..."}
+    status: "draft" (default), "blank" (nothing written yet), or "approved"
+    (AUTONOMOUS runs only: approves at once with actor "autonomous", which
+    lints and materialises; if lint blocks, the result has `approval_blocked`
+    and the draft stays a draft). origin: agent | blank | template.
+    Creating a draft supersedes earlier drafts of the same kind for the job.
+    Returns {draft_id, kind, status, version, superseded[, lint,
+    approval_blocked]}. Then WAIT for the user's chat message
+    "[approved] draft <id> v<n>" or "[changes requested] draft <id> v<n>: ...";
+    approval is never an agent action."""
+    got = drafts.create(kind, company=company, job_title=job_title, url=url,
+                        content=_content_arg(content), status=status,
+                        origin=origin, note=note,
+                        autonomous=(status == "approved"))
+    out = {**_draft_ref(got["draft"]), "superseded": got["superseded"]}
+    for k in ("approval_blocked",):
+        if got.get(k):
+            out[k] = got[k]
+    if got.get("lint") and got.get("approval_blocked"):
+        out["lint"] = {k: got["lint"].get(k) for k in ("hard", "soft", "blocking")}
+    return out
+
+
+@mcp.tool()
+def get_draft(draft_id: str) -> dict:
+    """The CURRENT version of a draft (the user may have edited it since you
+    wrote it: always build on this, never on your own earlier text). Returns
+    {draft_id, kind, status, version, job, content, approval, has_proposed,
+    versions:[{v, author, note}]}. Reading an approved draft records that the
+    agent has acted on the approval (it can no longer be undone in the UI)."""
+    d = drafts.get(draft_id)
+    if d.get("status") == "approved":
+        d = drafts.mark_consumed(draft_id)
+    return {**_draft_ref(d), "job": d.get("job"),
+            "content": drafts.current_content(d), "approval": d.get("approval"),
+            "has_proposed": bool(d.get("proposed")),
+            "versions": [{"v": v["v"], "author": v["author"], "note": v.get("note", "")}
+                         for v in d.get("versions", [])]}
+
+
+@mcp.tool()
+def propose_revision(draft_id: str, based_on: int, content: dict,
+                     note: str = "") -> dict:
+    """Revise a draft (after "[changes requested]"). `based_on` = the version
+    you revised from (the v<n> in the user's message). If the user edited
+    after that version your content becomes a pending revision they review
+    paragraph by paragraph (mode "proposed"); otherwise it is a new version
+    (mode "appended"). Never overwrites a user edit. `note` = a one-line
+    summary of what changed. Returns {draft_id, kind, status, version, mode}.
+    Then wait for "[approved]" / "[changes requested]" again."""
+    got = drafts.propose_revision(draft_id, based_on, _content_arg(content), note)
+    return {**_draft_ref(got["draft"]), "mode": got["mode"]}
+
+
+@mcp.tool()
+def list_drafts(company: str = "", job_title: str = "", url: str = "",
+                status: str = "", kind: str = "") -> list:
+    """Draft summaries (no text) for a job, newest first. status/kind accept
+    comma-separated sets, e.g. status="draft,blank"."""
+    return drafts.list_drafts(company=company, job_title=job_title, url=url,
+                              status=status, kind=kind)
+
+
+@mcp.tool()
+def find_exact_answer(question: str) -> list:
+    """Past answers whose normalized label EXACTLY equals this question's
+    ("Country*" == "Country"), with their `alternates`; short answers only,
+    form chrome excluded. The ONLY history source for short/demographic
+    fields: a near miss (e.g. a "...without visa sponsorship..." answer for a
+    "require visa sponsorship" question) is never returned, so treat [] as
+    "needs the user". A match whose scope is "conditional" must be confirmed
+    by the user (source "confirm" in an answers draft)."""
+    return data.find_exact_answer(question)
 
 
 def main() -> None:
