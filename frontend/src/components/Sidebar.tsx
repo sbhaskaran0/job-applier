@@ -16,6 +16,14 @@ const NAV: { key: Page; label: string; icon: JSX.Element }[] = [
     icon: <><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></>,
   },
   {
+    key: 'documents', label: 'Documents',
+    icon: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h6" /></>,
+  },
+  {
+    key: 'history', label: 'Answer history',
+    icon: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></>,
+  },
+  {
     key: 'profile', label: 'Profile',
     icon: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
   },
@@ -32,6 +40,7 @@ interface Props {
   profile: Profile | null
   profiles: ProfileSummary[]
   newCount: number
+  toReview: number
   pendingConnections: number
   theme: 'light' | 'dark'
   setTheme: (t: 'light' | 'dark') => void
@@ -41,7 +50,7 @@ interface Props {
 }
 
 export default function Sidebar({
-  page, setPage, status, profile, profiles, newCount, pendingConnections,
+  page, setPage, status, profile, profiles, newCount, toReview, pendingConnections,
   theme, setTheme, onSwitchRequest, onNewProfile, onReportBug,
 }: Props) {
   const name = profile?.facts.full_name?.trim() || profile?.profile_id || '—'
@@ -103,6 +112,13 @@ export default function Sidebar({
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{n.icon}</svg>
               <span>{n.label}</span>
+              {n.key === 'chat' && toReview > 0 && (
+                <span style={{
+                  marginLeft: 'auto', fontSize: 11, fontWeight: 700,
+                  background: 'var(--amber-soft)', color: 'var(--amber-text)',
+                  padding: '1px 7px', borderRadius: 8, whiteSpace: 'nowrap',
+                }}>{toReview} to review</span>
+              )}
               {n.key === 'postings' && newCount > 0 && (
                 <span style={{
                   marginLeft: 'auto', fontSize: 11, fontWeight: 700,

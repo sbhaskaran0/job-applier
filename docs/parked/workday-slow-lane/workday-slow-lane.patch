@@ -1,0 +1,1367 @@
+diff --git a/server/data_api.py b/server/data_api.py
+index 5744d86..3fb43da 100644
+--- a/server/data_api.py
++++ b/server/data_api.py
+@@ -91,13 +91,20 @@ _refresh_lock = asyncio.Lock()
+ 
+ @router.post("/refresh")
+ async def refresh_postings():
+-    """Run the same LLM-free ingest as `python -m src.refresh`: fetch every
+-    watchlist board, upsert data/postings.db, regenerate the digest."""
++    """Run the FAST half of the `python -m src.refresh` ingest: fetch every
++    Greenhouse/Lever/Ashby board, upsert data/postings.db, regenerate the
++    digest.
++
++    Workday boards are skipped here on purpose. They go through a paced slow
++    lane that takes many minutes, and this request is awaited by the page. A
++    skipped board is deferred, not failed: its postings, its removal counters
++    and its board-health streak are all left exactly as the last scheduled or
++    CLI run wrote them. `boards_deferred` names them."""
+     if _refresh_lock.locked():
+         raise HTTPException(409, "a refresh is already running")
+     async with _refresh_lock:
+         try:
+-            summary = await refresh_job.run()
++            summary = await refresh_job.run(slow=False)
+         except Exception as exc:  # surface board-sweep failures to the UI
+             raise HTTPException(500, f"refresh failed: {exc}")
+     return {
+@@ -106,7 +113,12 @@ async def refresh_postings():
+         "new_count": summary["new_count"],
+         "removed_count": summary["removed_count"],
+         "relisted_count": summary["relisted_count"],
+-        "boards_failed": [f["company"] for f in summary["companies_failed"]],
++        # Carried entries are boards this run did not look at (Workday): still
++        # failing as of their last real attempt, but not a result of this click.
++        "boards_failed": [f["company"] for f in summary["companies_failed"]
++                          if not f.get("carried")],
++        "boards_deferred": [d["company"] for d in
++                            summary.get("companies_deferred") or []],
+     }
+ 
+ 
+diff --git a/src/providers/watchlist.py b/src/providers/watchlist.py
+index d99433b..55517d4 100644
+--- a/src/providers/watchlist.py
++++ b/src/providers/watchlist.py
+@@ -183,12 +183,35 @@ _FETCHERS = {"greenhouse": _fetch_greenhouse, "ashby": _fetch_ashby,
+ # --------------------------------------------------------------------------- #
+ # aggregate
+ # --------------------------------------------------------------------------- #
+-async def fetch_all_with_status() -> dict:
+-    """Fetch every watchlist company concurrently. Returns
+-    {"postings": [...], "errors": [{company, reason}]}."""
++def _is_workday(co: dict) -> bool:
++    return (co.get("ats") or "").lower() == "workday"
++
++
++async def fetch_all_with_status(fast: bool = True, slow: bool = False,
++                                slow_budget_s: float | None = None) -> dict:
++    """Fetch the watchlist in two lanes. Returns {"postings": [...],
++    "errors": [{company, reason}], "incomplete": [...], "deferred": [...],
++    "scopes": {...}}.
++
++    The FAST lane is every board whose ATS answers with the whole board in one
++    request (Greenhouse, Lever, Ashby), all fetched concurrently; it takes
++    seconds. The SLOW lane is the Workday boards, fetched one at a time through
++    workday.run_lane at the pace that site accepts; it takes many minutes. They
++    run side by side and the call returns when both are done.
++
++    `slow` is off by default on purpose: the callers that await this inline
++    (the web app's Refresh button, the MCP live fallback) must not hang for the
++    length of the slow lane. Only the scheduled/CLI refresh turns it on. A lane
++    that is switched off leaves its boards DEFERRED: listed in "deferred" with
++    counts False, which the store reads as "untouched this run" — not failed,
++    no removals, board health carried over unchanged.
++    """
+     companies = config.load_watchlist()
+     postings: list[dict] = []
+     errors: list[dict] = []
++    deferred: list[dict] = []
++    fast_boards = [c for c in companies if not _is_workday(c)]
++    slow_boards = [c for c in companies if _is_workday(c)]
+ 
+     async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": _UA},
+                                  follow_redirects=True) as client:
+@@ -201,11 +224,33 @@ async def fetch_all_with_status() -> dict:
+             except Exception as e:  # network / 404 / shape change
+                 return co["name"], None, f"{type(e).__name__}: {e}"
+ 
+-        for name, rows, err in await asyncio.gather(*(one(c) for c in companies)):
++        async def fast_lane():
++            if not fast:
++                return [(c["name"], None, None) for c in fast_boards]
++            return await asyncio.gather(*(one(c) for c in fast_boards))
++
++        async def slow_lane():
++            if not slow:
++                return {"postings": [], "errors": [], "deferred": [
++                    {"company": c["name"], "attempted": False, "counts": False,
++                     "reason": "Workday lane not run (fast refresh)"}
++                    for c in slow_boards]}
++            return await workday.run_lane(client, slow_boards, slow_budget_s)
++
++        fast_results, lane = await asyncio.gather(fast_lane(), slow_lane())
++        for name, rows, err in fast_results:
+             if err:
+                 errors.append({"company": name, "reason": err})
++            elif rows is None:
++                deferred.append({"company": name, "attempted": False,
++                                 "counts": False,
++                                 "reason": "fast lane not run (Workday-only "
++                                           "refresh)"})
+             else:
+                 postings.extend(rows)
++        postings.extend(lane["postings"])
++        errors.extend(lane["errors"])
++        deferred.extend(lane["deferred"])
+ 
+     # A Workday board can succeed and still be INCOMPLETE: past offset 2000 the
+     # API replays page 0, so a walled board's fetch is a window onto the board,
+@@ -213,12 +258,16 @@ async def fetch_all_with_status() -> dict:
+     # and the ingest must skip its removal pass -- see store.refresh_from_fetch.
+     # Reported separately from `errors` because the fetch did not fail; logging
+     # it as a failure would trip the dark-board alarm on a healthy board.
+-    failed_names = {e["company"] for e in errors}
++    untouched = ({e["company"] for e in errors}
++                 | {d["company"] for d in deferred})
+     incomplete: list[dict] = []
++    # Boards fetched by FAMILY this run, keyed by slug: the families that were
++    # paged. The store's removal pass needs this to tell a posting that left a
++    # paged family (gone) from one that sits in a family nobody asked for (out
++    # of scope) -- see store.refresh_from_fetch.
++    scopes: dict[str, dict] = {}
+     for co in companies:
+-        if (co.get("ats") or "").lower() != "workday":
+-            continue
+-        if co["name"] in failed_names:
++        if not _is_workday(co) or co["name"] in untouched:
+             continue
+         note = workday.LAST_RUN_NOTES.get(co.get("slug", "")) or {}
+         if note.get("truncated"):
+@@ -227,7 +276,10 @@ async def fetch_all_with_status() -> dict:
+                 "reason": "hit the offset wall (strategy %s, %s of %s rows)"
+                           % (note.get("strategy"), note.get("rows"),
+                              note.get("board_total"))})
+-    return {"postings": postings, "errors": errors, "incomplete": incomplete}
++        elif (note.get("scope") or {}).get("mode") == "scoped":
++            scopes[co.get("slug", "")] = {"selected": note["scope"]["paged"]}
++    return {"postings": postings, "errors": errors, "incomplete": incomplete,
++            "deferred": deferred, "scopes": scopes}
+ 
+ 
+ async def fetch_all() -> list[dict]:
+@@ -313,6 +365,9 @@ async def list_postings(keywords: list[str] | None = None,
+         "matched": matched,
+         "returned": len(light),
+         "companies_failed": data["errors"],
++        # Workday boards are never fetched on this live path (see
++        # fetch_all_with_status); say so rather than look complete.
++        "companies_deferred": data["deferred"],
+     }
+ 
+ 
+diff --git a/src/providers/workday.py b/src/providers/workday.py
+index ec11308..100c1d5 100644
+--- a/src/providers/workday.py
++++ b/src/providers/workday.py
+@@ -61,8 +61,11 @@ Tenant is case-SENSITIVE (wrong casing -> HTTP 502); site is case-insensitive.
+ """
+ 
+ import asyncio
++import contextvars
++import os
+ import random
+ import re
++import time
+ from urllib.parse import urlparse
+ 
+ import httpx
+@@ -130,6 +133,41 @@ _RETRY_ATTEMPTS = 3          # one try + two retries
+ _RETRY_BASE_DELAY = 0.5      # seconds, doubled per attempt, plus jitter
+ _BREAKER_THRESHOLD = 15      # consecutive failures before a board gives up
+ 
++# --- slow lane ------------------------------------------------------------- #
++# MEASUREMENT-PLACEHOLDER
++_PACE_INTERVAL = 6.0
++_CHALLENGE_PAUSES = (120.0, 300.0, 600.0)
++
++# Wall-clock ceiling for one slow-lane run. A board is only STARTED while there
++# is budget left (its listing then runs to completion, which is bounded by its
++# page count); hydration GETs stop at the deadline and resume next run.
++_LANE_BUDGET_S = 90 * 60
++# Boards in a row that end challenged before the lane stops for the run. One
++# can be a tenant-specific block; two in a row means the block is ours, and
++# every further board would only spend more challenged requests proving it.
++_LANE_STRIKES = 2
++# Detail GETs per board per lane run. In the lane every GET costs a full pacing
++# slot, so an uncapped backfill on the first board would starve the boards
++# behind it; title-matched rows are fetched first and the rest carries over.
++_LANE_HYDRATE_PER_BOARD = 120
++
++# Boards at or under this many rows are paged in full even when they have a
++# family facet: that is at most 5 POSTs and returns the complete board, so
++# scoping would save nothing and only add an out-of-scope set to reason about.
++_FULL_PAGING_MAX = 100
++
++# Family scoping. A jobFamilyGroup descriptor is paged when it contains one of
++# these as a whole word or phrase (plural tolerated; "product" does not match
++# "Production"). Chosen for product-management, product-strategy, strategy and
++# operations, business operations and chief-of-staff roles, and deliberately
++# generous: a family paged for nothing costs a few requests, a family skipped
++# wrongly hides roles. Per-board override: `families:` in watchlist.yaml.
++DEFAULT_FAMILY_KEYWORDS = (
++    "product", "strategy", "strategic", "operations", "business",
++    "program", "project", "corporate", "general management",
++    "consulting", "planning", "analytics", "chief of staff",
++)
++
+ # Soft, per-run diagnostics keyed by slug — nothing here is fatal, so fetch_workday
+ # records instead of raising. Read it after a fetch (or after refresh) to see how
+ # a board was fetched, what it cost, how much got hydrated, and whether the
+@@ -147,10 +185,137 @@ class WorkdayError(Exception):
+         self.status = status
+ 
+ 
++class WorkdayChallenged(WorkdayError):
++    """The edge answered with a rate-limit challenge (see _is_challenge) and the
++    bounded wait-and-retry did not clear it. Never retried on a short backoff:
++    every further request while challenged only keeps the limiter's counter up."""
++
++
+ class _Deferred(Exception):
+     """Raised in place of a request the circuit breaker refused to make."""
+ 
+ 
++# --------------------------------------------------------------------------- #
++# pacing + challenge handling (the "slow lane")
++# --------------------------------------------------------------------------- #
++class Pacer:
++    """Process-wide spacing between requests to Workday hosts.
++
++    One instance (_PACER) is shared by every list POST and detail GET, whatever
++    the tenant: the limit it exists for is counted per client IP, not per
++    board, so pacing each board on its own would just add the boards together.
++    `clock` and `sleep` are injectable so tests can run a whole lane without
++    waiting. Built on a re-checking loop rather than an asyncio.Lock for the
++    same reason the semaphores below are lazy: a lock binds to one event loop.
++    """
++
++    def __init__(self, interval: float | None = None, clock=None, sleep=None):
++        self.interval = _PACE_INTERVAL if interval is None else interval
++        self.clock = clock or time.monotonic
++        self.sleep = sleep or asyncio.sleep
++        self._next = 0.0          # earliest start of the next request
++        self._hold_until = 0.0    # challenge cool-down: nobody sends before this
++        self.requests = 0         # requests let through
++        self.challenges = 0       # challenged responses seen
++
++    async def wait(self) -> None:
++        """Block until this caller may send. Re-checks after every sleep: a
++        cool-down may have landed, or another waiter may have taken the slot."""
++        while True:
++            now = self.clock()
++            ready = max(self._next, self._hold_until)
++            if ready <= now:
++                break
++            await self.sleep(ready - now)
++        self._next = now + self.interval
++        self.requests += 1
++
++    def hold(self, seconds: float) -> None:
++        """Push every pending and future request out by a cool-down."""
++        self._hold_until = max(self._hold_until, self.clock() + seconds)
++
++
++class Lane:
++    """State shared by one slow-lane run (see run_lane). Carried in a
++    ContextVar, so the request helpers can tell "inside the lane: wait a
++    challenge out" from "a one-off read: fail fast" without threading a flag
++    through every signature, and so it reaches the hydration tasks gather()
++    spawns (a task copies its creator's context)."""
++
++    def __init__(self, budget_s: float | None = None):
++        self.started = _PACER.clock()
++        self.deadline = (None if budget_s is None
++                         else self.started + budget_s)
++        # Set once a request has used up its challenge retries. While set,
++        # every further request in the lane fails fast instead of sending.
++        self.blocked = False
++
++    def expired(self) -> bool:
++        return self.deadline is not None and _PACER.clock() >= self.deadline
++
++
++_LANE: contextvars.ContextVar = contextvars.ContextVar("workday_lane",
++                                                       default=None)
++_PACER = Pacer()
++
++
++def _is_challenge(response) -> bool:
++    """A rate-limit challenge rather than an answer. Cloudflare's is HTTP 429
++    with `cf-mitigated: challenge` and an HTML body; a bare 429 from any other
++    edge means the same thing to us."""
++    if response.status_code == 429:
++        return True
++    headers = getattr(response, "headers", None) or {}
++    return str(headers.get("cf-mitigated") or "").lower() == "challenge"
++
++
++def _retry_after(response) -> float:
++    """Seconds the server asked us to wait, 0 when it did not say (Cloudflare's
++    challenge never does) or said something unparseable."""
++    headers = getattr(response, "headers", None) or {}
++    try:
++        return max(0.0, float(headers.get("retry-after") or 0))
++    except (TypeError, ValueError):
++        return 0.0
++
++
++async def _send(client, method: str, url: str, **kwargs):
++    """Every request to a Workday host goes through here.
++
++    Paced by _PACER. On a challenge: inside the slow lane the whole lane cools
++    down (_CHALLENGE_PAUSES, or the server's Retry-After if longer) and this
++    one request is retried, a bounded number of times; outside it (a single
++    deep read, a bootstrap probe) nothing is retried at all. Either way a
++    challenge that does not clear raises WorkdayChallenged, and inside the lane
++    it also marks the lane blocked so the requests queued behind this one give
++    up without being sent.
++    """
++    lane = _LANE.get()
++    pauses = _CHALLENGE_PAUSES if lane is not None else ()
++    attempt = 0
++    while True:
++        if lane is not None and lane.blocked:
++            raise WorkdayChallenged("challenged", 429)
++        await _PACER.wait()
++        # Re-check: the lane may have been blocked while this request queued.
++        if lane is not None and lane.blocked:
++            raise WorkdayChallenged("challenged", 429)
++        response = await getattr(client, method)(url, **kwargs)
++        if not _is_challenge(response):
++            return response
++        _PACER.challenges += 1
++        if attempt >= len(pauses):
++            break
++        pause = max(pauses[attempt], _retry_after(response))
++        if lane.deadline is not None and _PACER.clock() + pause >= lane.deadline:
++            break                   # the cool-down would outlive the time budget
++        _PACER.hold(pause)
++        attempt += 1
++    if lane is not None:
++        lane.blocked = True
++    raise WorkdayChallenged("challenged", response.status_code)
++
++
+ # --------------------------------------------------------------------------- #
+ # semaphores (created lazily: an asyncio.Semaphore binds to the loop that is
+ # running when it is constructed, so one built at import time is useless — and
+@@ -372,6 +537,54 @@ def _pages_for(count: int) -> int:
+     return max(1, -(-reachable // _PAGE_LIMIT))
+ 
+ 
++def _family_matches(descriptor: str, keywords) -> bool:
++    """Does a family descriptor contain one of `keywords` as a whole word or
++    phrase? Case-insensitive, trailing plural tolerated, punctuation ignored —
++    so "product" matches "Product Management" and "Products" but not
++    "Production", and "operations" matches "Sales Operations"."""
++    text = " ".join(re.findall(r"[a-z0-9]+", (descriptor or "").lower()))
++    for keyword in keywords:
++        words = re.findall(r"[a-z0-9]+", str(keyword).lower())
++        if not words:
++            continue
++        if re.search(r"\b" + r"\s+".join(map(re.escape, words)) + r"s?\b", text):
++            return True
++    return False
++
++
++def select_families(families: list[dict], override=None) -> dict | None:
++    """Which jobFamilyGroup values to page for one board.
++
++    `override` is the board's `families:` value from watchlist.yaml:
++      * absent       -> DEFAULT_FAMILY_KEYWORDS
++      * "all"        -> None: do not scope, fetch the whole board
++      * [kw, ...]    -> these keywords instead of the defaults; the literal
++                        entry "default" stands for the default set, so
++                        `[default, engineering]` widens rather than replaces.
++    Returns {"selected", "skipped", "keywords", "source"} (both lists hold the
++    family_values dicts), or None when the board must not be scoped.
++    """
++    if isinstance(override, str):
++        if override.strip().lower() == "all":
++            return None
++        override = [override]
++    if override:
++        keywords: list[str] = []
++        for entry in override:
++            if str(entry).strip().lower() == "default":
++                keywords.extend(DEFAULT_FAMILY_KEYWORDS)
++            else:
++                keywords.append(str(entry))
++        source = "watchlist"
++    else:
++        keywords, source = list(DEFAULT_FAMILY_KEYWORDS), "default"
++    selected = [f for f in families if _family_matches(f["descriptor"], keywords)]
++    chosen = {f["id"] for f in selected}
++    return {"selected": selected,
++            "skipped": [f for f in families if f["id"] not in chosen],
++            "keywords": keywords, "source": source}
++
++
+ # --------------------------------------------------------------------------- #
+ # network
+ # --------------------------------------------------------------------------- #
+@@ -388,7 +601,7 @@ async def _list_page(client, url: str, applied_facets: dict | None,
+     """
+     payload = {"appliedFacets": applied_facets or {},
+                "limit": _PAGE_LIMIT, "offset": offset, "searchText": ""}
+-    r = await client.post(url, json=payload, headers=_JSON_HEADERS)
++    r = await _send(client, "post", url, json=payload, headers=_JSON_HEADERS)
+     if r.status_code != 200:
+         raise WorkdayError(classify_status(r.status_code), r.status_code)
+     data = r.json() or {}
+@@ -448,7 +661,7 @@ async def fetch_detail(client, tenant: str, shard: str, site: str,
+     """The posting's jobPostingInfo (description, real startDate, canonical
+     externalUrl, every location). Raises WorkdayError on a non-200."""
+     url = _api_base(tenant, shard, site) + (external_path or "")
+-    r = await client.get(url, headers=_JSON_HEADERS)
++    r = await _send(client, "get", url, headers=_JSON_HEADERS)
+     if r.status_code != 200:
+         raise WorkdayError(classify_status(r.status_code), r.status_code)
+     return (r.json() or {}).get("jobPostingInfo") or {}
+@@ -471,7 +684,7 @@ async def resolve_sites_from_robots(client, tenant: str, shard: str) -> dict:
+     allowed: list[str] = []
+     disallowed: list[str] = []
+     try:
+-        r = await client.get(url, headers=_TEXT_HEADERS)
++        r = await _send(client, "get", url, headers=_TEXT_HEADERS)
+     except Exception:
+         return {"allowed": allowed, "disallowed": disallowed}
+     if r.status_code != 200:
+@@ -511,7 +724,10 @@ async def sweep_shards(client, tenant: str, site: str) -> str | None:
+         payload = {"appliedFacets": {}, "limit": _PAGE_LIMIT, "offset": 0,
+                    "searchText": ""}
+         try:
+-            r = await client.post(url, json=payload, headers=_JSON_HEADERS)
++            r = await _send(client, "post", url, json=payload,
++                            headers=_JSON_HEADERS)
++        except WorkdayChallenged:
++            return None         # rate-limited: asking 14 more shards is hammering
+         except Exception:
+             continue            # NXDOMAIN / TLS / timeout -> just not this one
+         if r.status_code == 200:
+@@ -574,6 +790,11 @@ async def _fetch_partitioned(client, tenant: str, shard: str, site: str,
+                                      applied_facets={"jobFamilyGroup": [fam["id"]]})
+         requests += meta.get("requests", 0)
+         listed += len(rows)
++        # Tag each row with the family it was paged under: the store keeps it,
++        # and it is what lets the removal pass tell "left a family we page"
++        # from "sits in a family we do not page".
++        for item in rows:
++            item.setdefault("_family", fam["descriptor"])
+         passes.append(rows)
+         # A family big enough to hit its OWN wall leaves rows unreachable.
+         fam_truncated = bool(meta.get("truncated"))
+@@ -618,6 +839,8 @@ def _retryable(exc: Exception) -> bool:
+     """Transient failures worth another go: timeouts, dropped connections, 429
+     and 5xx. Never 404/410 — the posting is genuinely gone — and never 401/403,
+     where retrying a block only makes it worse and looks abusive."""
++    if isinstance(exc, WorkdayChallenged):
++        return False            # waited out by _send, never re-fired from here
+     if isinstance(exc, WorkdayError):
+         status = exc.status
+         return status is not None and (status == 429 or status >= 500)
+@@ -647,6 +870,8 @@ class _HydrateState:
+         self.retried = 0
+         self.failed = 0
+         self.deferred = 0
++        self.requests = 0         # detail GETs actually sent
++        self.challenged = False   # tripped by a rate-limit challenge
+ 
+     def succeeded(self):
+         self.consecutive = 0
+@@ -665,6 +890,12 @@ async def _attempt(client, tenant, shard, site, path, state) -> dict:
+             # the front of the queue the board may already have given up.
+             if state.tripped:
+                 raise _Deferred()
++            # Slow lane: out of time, or a challenge did not clear. Either way
++            # the rest of this board's text waits for the next run.
++            lane = _LANE.get()
++            if lane is not None and (lane.blocked or lane.expired()):
++                raise _Deferred()
++            state.requests += 1
+             return await fetch_detail(client, tenant, shard, site, path)
+ 
+ 
+@@ -680,6 +911,12 @@ async def _hydrate(client, tenant, shard, site, item, state) -> dict | None:
+         except _Deferred:
+             state.deferred += 1
+             return None
++        except WorkdayChallenged:
++            # Not a per-posting failure and never retried on a short backoff:
++            # stop hydrating this board now and leave the rest for next run.
++            state.tripped = state.challenged = True
++            state.deferred += 1
++            return None
+         except Exception as exc:
+             if not _retryable(exc) or attempt == _RETRY_ATTEMPTS - 1:
+                 state.gave_up()
+@@ -691,17 +928,18 @@ async def _hydrate(client, tenant, shard, site, item, state) -> dict | None:
+ 
+ 
+ async def fetch_workday(client, company: dict) -> list[dict]:
+-    """All normalized postings for one Workday board.
+-
+-    Pages the full list when the board fits under the 2000-row wall, and
+-    partitions it by jobFamilyGroup when it doesn't (see the module docstring).
+-    Title-prefilters before hydrating, then deep-reads only the survivors.
+-    Non-survivors still come back (description "") — they fail the title gate in
+-    passes_baseline anyway, and the store needs to see them so an unrelated role
+-    that is still listed isn't marked removed.
+-
+-    Raises WorkdayError(reason) on a board-level HTTP failure; a truncated run
+-    is a soft condition recorded in LAST_RUN_NOTES[slug], not an exception.
++    """Normalized postings for one Workday board.
++
++    Pages only the job families that can hold the target roles when the board
++    has a jobFamilyGroup facet ("scoped", see the module docstring), the full
++    list when it has none or is small, and every family when the board's
++    watchlist entry says `families: all`. Every returned row gets text, title
++    match or not — but title matches are hydrated first, because inside the
++    slow lane each detail GET costs a pacing slot.
++
++    Raises WorkdayError(reason) on a board-level HTTP failure and
++    WorkdayChallenged when a rate-limit challenge did not clear; a truncated
++    run is a soft condition recorded in LAST_RUN_NOTES[slug], not an exception.
+     """
+     # deferred: watchlist imports this module (circular at module level).
+     from .watchlist import prefilter
+@@ -718,14 +956,40 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+     total = probe[1].get("total")
+ 
+     walled = total is not None and total >= _PARTITION_AT
+-    families = family_values(all_facets) if walled else []
+-
+-    partition_total, breakdown = None, {}
+-    if families:
+-        # Walled board with a Job Category facet: page every family separately.
+-        # Each is under the wall on its own, so the union is the COMPLETE board
+-        # — no keyword guessing about which families matter, and the 618 rows
+-        # NVIDIA hides behind its clamped `total` come back.
++    all_families = family_values(all_facets)
++    # Scoping: page only the families that can hold the target roles. This
++    # REVERSES the earlier rule here ("page every family, no keyword guessing
++    # about which families matter"). That rule bought completeness at ~140
++    # POSTs for a board like NVIDIA, which was free until 2026-11-16 and is
++    # unaffordable since: the edge now challenges this client after roughly
++    # _PACE_INTERVAL's worth of requests, so a board is fetched at the pace the
++    # site accepts and every POST spent on Hardware Engineering is one a
++    # product family elsewhere does not get. Small boards are still paged in
++    # full, and `families: all` restores the complete partition for one board.
++    scope = select_families(all_families, company.get("families"))
++    scoped = bool(scope and scope["selected"]
++                  and (walled or (total or 0) > _FULL_PAGING_MAX))
++    families = all_families if (walled and not scoped) else []
++
++    partition_total, breakdown, scope_note = None, {}, None
++    if scoped:
++        rows, info = await _fetch_partitioned(client, tenant, shard, site,
++                                              scope["selected"])
++        requests += info["requests"]
++        listed, breakdown = info["listed"], info["families"]
++        for fam in scope["skipped"]:
++            breakdown[fam["descriptor"]] = {"count": fam["count"], "rows": 0,
++                                            "skipped": "out of scope"}
++        partition_total = sum(f["count"] for f in all_families)
++        # Truncated here means a PAGED family is incomplete (its own wall, or
++        # the request budget) — never that unpaged families exist, which is
++        # the point of scoping and is recorded in `scope` instead.
++        truncated = info["truncated"]
++        strategy = "scoped_truncated" if truncated else "scoped"
++    elif families:
++        # Walled board, `families: all`: page every family separately. Each
++        # is under the wall on its own, so the union is the COMPLETE board,
++        # including the 618 rows NVIDIA hides behind its clamped `total`.
+         rows, info = await _fetch_partitioned(client, tenant, shard, site,
+                                               families)
+         requests += info["requests"]
+@@ -745,6 +1009,30 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+         truncated = bool(meta.get("truncated"))
+         strategy = "full_truncated" if truncated else "full"
+ 
++    # The audit trail for the choice above: what was paged, what was skipped,
++    # and why the board was or was not scoped.
++    if scope is None:
++        scope_note = {"mode": "all", "source": "watchlist",
++                      "why": "families: all"}
++    else:
++        scope_note = {
++            "mode": "scoped" if scoped else "full",
++            "source": scope["source"], "keywords": scope["keywords"],
++            "paged": sorted(f["descriptor"] for f in scope["selected"])
++                     if scoped else [],
++            "paged_count": sum(f["count"] for f in scope["selected"])
++                           if scoped else None,
++            "skipped": sorted(f["descriptor"] for f in scope["skipped"])
++                       if scoped else [],
++            "skipped_count": sum(f["count"] for f in scope["skipped"])
++                             if scoped else None,
++        }
++        if not scoped:
++            scope_note["why"] = (
++                "no jobFamilyGroup facet" if not all_families
++                else "no family matched the keywords" if not scope["selected"]
++                else "board at or under %d rows" % _FULL_PAGING_MAX)
++
+     baseline = {}
+     try:
+         baseline = config.load_search_criteria().get("baseline") or {}
+@@ -770,9 +1058,18 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+     stored = _stored_details(slug)
+     need = [item for item in usable
+             if not (stored.get(job_id_for(item)) or {}).get("description")]
++    # Title matches first (stable sort, so list order is kept within each
++    # half): when the budget below cuts the tail off, it cuts off the rows
++    # that fail the title gate anyway.
++    wanted = {id(item) for item in survivors}
++    need.sort(key=lambda item: id(item) not in wanted)
+     # Bounded per run so a pathological board can't monopolise a refresh; the
+-    # remainder is picked up next run, so coverage converges either way.
+-    to_fetch = need[:_MAX_HYDRATE_PER_RUN]
++    # remainder is picked up next run, so coverage converges either way. The
++    # slow lane's cap is far lower, because there every GET waits its turn.
++    lane = _LANE.get()
++    cap = _MAX_HYDRATE_PER_RUN if lane is None else min(
++        _MAX_HYDRATE_PER_RUN, _LANE_HYDRATE_PER_BOARD)
++    to_fetch = need[:cap]
+     deferred = len(need) - len(to_fetch)
+ 
+     state = _HydrateState()
+@@ -788,6 +1085,8 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+         # The store keys on (ats, slug, job_id) and silently drops empties.
+         if not row["slug"] or not row["job_id"]:
+             continue
++        if item.get("_family"):
++            row["family"] = item["_family"]
+         if detail:
+             fetched += 1
+         else:
+@@ -806,7 +1105,8 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+     hydrated = fetched + reused
+ 
+     LAST_RUN_NOTES[slug] = {
+-        "strategy": strategy,   # full | full_truncated | partitioned[_truncated]
++        # full[_truncated] | scoped[_truncated] | partitioned[_truncated]
++        "strategy": strategy,
+         "requests": requests,   # list POSTs this board cost (probe included)
+         "rows": len(out), "listed": listed, "deduped": listed - len(rows),
+         "skipped_unusable": skipped, "title_matched": len(survivors),
+@@ -820,6 +1120,8 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+         "hydrate_retried": state.retried,       # extra attempts spent
+         "hydrate_failed": state.failed,         # still failed after retries
+         "hydrate_breaker": state.tripped,       # board gave up early
++        "hydrate_challenged": state.challenged,  # ...on a rate-limit challenge
++        "detail_requests": state.requests,      # detail GETs actually sent
+         "detail_failed": state.failed,          # kept as the older name
+ 
+         # board_total is what the API ADMITS (clamped at 2000); partition_total
+@@ -828,6 +1130,9 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+         # partitioning. None when the board never needed partitioning.
+         "board_total": total, "partition_total": partition_total,
+         "families": breakdown,  # descriptor -> {count, rows, [truncated|skipped]}
++        # Which families were paged and which were left out, with row counts
++        # and the keywords that decided it (see select_families).
++        "scope": scope_note,
+         # False means this fetch is COMPLETE, and store.refresh_from_fetch
+         # resumes its removal pass on that basis. Never set it unless rows
+         # really are unreachable.
+@@ -836,6 +1141,166 @@ async def fetch_workday(client, company: dict) -> list[dict]:
+     return out
+ 
+ 
++# --------------------------------------------------------------------------- #
++# the slow lane: every Workday board, one at a time, at the pace the site
++# accepts (called from watchlist.fetch_all_with_status)
++# --------------------------------------------------------------------------- #
++# What the last run_lane() did, for the health file and the CLI report:
++# {"requests", "challenges", "elapsed_s", "stopped", "boards": {slug: status}}.
++LAST_LANE_NOTES: dict = {}
++
++# Cross-process guard. The pacer is per process, so two refreshes running at
++# once (the 09:00 task and the at-logon task, or a second CLI run) would each
++# keep to the pace and together double it. None -> data/workday-lane.lock;
++# tests point it at a temp file or set it to False to switch the guard off.
++LANE_LOCK_PATH = None
++
++
++def _lane_lock_path():
++    if LANE_LOCK_PATH is False:
++        return None
++    return LANE_LOCK_PATH or (config.DATA_DIR / "workday-lane.lock")
++
++
++def _acquire_lane_lock(budget_s: float | None) -> tuple[bool, object]:
++    """(got it, path). A lock older than the budget plus a margin belongs to a
++    run that died without cleaning up, and is taken over."""
++    path = _lane_lock_path()
++    if path is None:
++        return True, None
++    stale_after = (budget_s or _LANE_BUDGET_S) + 30 * 60
++    for _ in range(2):
++        try:
++            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
++        except FileExistsError:
++            try:
++                age = time.time() - os.path.getmtime(str(path))
++            except OSError:
++                continue                    # vanished between the two calls
++            if age < stale_after:
++                return False, path
++            try:
++                os.remove(str(path))
++            except OSError:
++                return False, path
++            continue
++        except OSError:
++            return True, None               # unwritable data dir: run unguarded
++        with os.fdopen(fd, "w") as f:
++            f.write("%d %d\n" % (os.getpid(), int(time.time())))
++        return True, path
++    return False, path
++
++
++def _board_ages() -> dict:
++    """{slug: last time the store saw any row of that board}; {} if the store
++    will not read. Ordering only, so a failure here must not stop the lane."""
++    from .. import store        # deferred: see normalize() for why
++    try:
++        return store.board_last_seen("workday") or {}
++    except Exception:
++        return {}
++
++
++async def run_lane(client, companies: list[dict],
++                   budget_s: float | None = None) -> dict:
++    """Fetch Workday boards one at a time through the pacer.
++
++    Returns {"postings", "errors", "deferred"}; the first two are what
++    fetch_all_with_status has always returned. A DEFERRED board is one this run
++    did not finish for a reason that is ours, not the board's: the time budget
++    ran out before its turn, a challenge did not clear, or another process
++    holds the lane. It is not a failure and proves nothing about removals.
++    `attempted` says whether any request was spent on it. `counts` says whether
++    the lane actually ran and came up short: the store keeps a streak of those
++    and reports a board as failed once the streak reaches its dark threshold,
++    so a block that never lifts still surfaces in board health.
++
++    Order is oldest-seen first (never-seen boards before all), so whatever one
++    run cannot reach is first in line on the next and coverage converges
++    across days rather than starving the tail of the list.
++    """
++    budget_s = _LANE_BUDGET_S if budget_s is None else budget_s
++    postings: list[dict] = []
++    errors: list[dict] = []
++    deferred: list[dict] = []
++    boards: dict = {}
++
++    ages = _board_ages()
++    order = sorted(companies, key=lambda co: ages.get(co.get("slug", "")) or "")
++
++    got_lock, lock_path = _acquire_lane_lock(budget_s)
++    if not got_lock:
++        for co in order:
++            deferred.append({"company": co["name"], "attempted": False,
++                             "counts": False,
++                             "reason": "another refresh holds the Workday lane"})
++            boards[co.get("slug", "")] = "deferred"
++        LAST_LANE_NOTES.clear()
++        LAST_LANE_NOTES.update({"requests": 0, "challenges": 0, "elapsed_s": 0.0,
++                                "stopped": "lane lock held", "boards": boards})
++        return {"postings": postings, "errors": errors, "deferred": deferred}
++
++    lane = Lane(budget_s)
++    token = _LANE.set(lane)
++    requests0, challenges0 = _PACER.requests, _PACER.challenges
++    strikes, stopped = 0, ""
++    try:
++        for co in order:
++            slug = co.get("slug", "")
++            if not stopped and lane.expired():
++                stopped = "time budget (%d min) used up" % round(budget_s / 60)
++            if stopped:
++                deferred.append({"company": co["name"], "attempted": False,
++                                 "counts": True, "reason": stopped})
++                boards[slug] = "deferred"
++                continue
++            lane.blocked = False        # each board gets its own bounded tries
++            before = _PACER.requests
++            LAST_RUN_NOTES.pop(slug, None)
++            try:
++                rows = await fetch_workday(client, co)
++            except WorkdayChallenged:
++                spent = _PACER.requests - before
++                deferred.append({
++                    "company": co["name"], "attempted": True, "counts": True,
++                    "reason": "challenged: the rate limit did not clear after "
++                              "%d paced request(s) and %d cool-down(s)"
++                              % (spent, len(_CHALLENGE_PAUSES))})
++                boards[slug] = "challenged"
++                strikes += 1
++            except Exception as exc:    # 404 / shape change / network
++                errors.append({"company": co["name"],
++                               "reason": f"{type(exc).__name__}: {exc}"})
++                boards[slug] = "failed"
++            else:
++                postings.extend(rows)
++                boards[slug] = "fetched"
++                note = LAST_RUN_NOTES.get(slug)
++                if note is not None:
++                    note["lane_requests"] = _PACER.requests - before
++                # The listing finished but hydration hit a challenge: the board
++                # is complete, the block still counts against the lane.
++                strikes = strikes + 1 if lane.blocked else 0
++            if strikes >= _LANE_STRIKES:
++                stopped = ("lane stopped: %d boards in a row ended challenged"
++                           % strikes)
++    finally:
++        _LANE.reset(token)
++        if lock_path is not None:
++            try:
++                os.remove(str(lock_path))
++            except OSError:
++                pass
++    LAST_LANE_NOTES.clear()
++    LAST_LANE_NOTES.update({
++        "requests": _PACER.requests - requests0,
++        "challenges": _PACER.challenges - challenges0,
++        "elapsed_s": round(_PACER.clock() - lane.started, 1),
++        "stopped": stopped, "boards": boards})
++    return {"postings": postings, "errors": errors, "deferred": deferred}
++
++
+ # --------------------------------------------------------------------------- #
+ # single-posting deep read (called from watchlist.get_posting's workday branch)
+ # --------------------------------------------------------------------------- #
+diff --git a/src/refresh.py b/src/refresh.py
+index be7d96e..ecf83be 100644
+--- a/src/refresh.py
++++ b/src/refresh.py
+@@ -5,6 +5,15 @@ scheduler (Windows Task Scheduler via scripts/refresh.cmd, cron, launchd) or
+ by hand. Fetches every watchlist board, upserts into data/postings.db, and
+ regenerates data/digest-latest.md (new baseline-passing roles, board health,
+ per-company yield).
++
++Two lanes, one run. Greenhouse/Lever/Ashby boards are fetched concurrently in
++seconds; Workday boards go through a paced slow lane that can take most of an
++hour (see providers/workday.run_lane). Both are ingested together at the end,
++as a single refresh_runs row. Flags:
++
++    --no-workday              fast lane only (what the web app's button runs)
++    --workday-only            slow lane only; the other boards are left alone
++    --workday-budget-min N    wall-clock ceiling for the slow lane, in minutes
+ """
+ 
+ import asyncio
+@@ -126,10 +135,38 @@ def build_digest(summary: dict) -> str:
+         for f in summary["companies_failed"]:
+             marker = " ⚠️ DARK — fix slug or drop from watchlist" \
+                 if f in dark else ""
++            carried = " (not re-checked this run)" if f.get("carried") else ""
+             lines.append(f"- {f['company']}: failed {f.get('consecutive', 1)} "
+-                         f"consecutive run(s) — {f['reason']}{marker}")
++                         f"consecutive run(s) — {f['reason']}{carried}{marker}")
+     else:
+         lines.append("_All boards fetched clean._")
++    # Deferred is not failed: the board was not fetched to the end this run
++    # for a reason that is ours (slow lane off, out of time, rate-limited), its
++    # postings are untouched, and it is first in line next run. Grouped by
++    # reason, because a fast refresh defers every Workday board at once.
++    deferred = summary.get("companies_deferred") or []
++    if deferred:
++        by_reason: dict[str, list[str]] = {}
++        for d in deferred:
++            by_reason.setdefault(d.get("reason") or "deferred", []).append(
++                d["company"])
++        lines += ["", f"Deferred, not failed ({len(deferred)} board(s) — "
++                  "postings left as they were, first in line next run):"]
++        for reason, names in by_reason.items():
++            lines.append(f"- {reason}: {', '.join(sorted(names))}")
++    retired = summary.get("scope_retired") or []
++    if retired:
++        total = sum(r["retired"] for r in retired)
++        passing = sum(r["baseline_passing"] for r in retired)
++        lines += ["", f"Workday family scoping retired {total:,} posting(s) "
++                  f"that sit outside the job families now paged ({passing} of "
++                  "them passed the baseline). They are marked out of scope, "
++                  "not removed by the employer:"]
++        for r in retired:
++            sample = (" — e.g. " + "; ".join(r["titles"][:3])
++                      if r["titles"] else "")
++            lines.append(f"- {r['company']}: {r['retired']:,} retired, "
++                         f"{r['baseline_passing']} baseline-passing{sample}")
+ 
+     # Awaiting outcome (JOB-136): the digest's one ASK rather than one more
+     # report. Placed under board health so it reads as the second thing the
+@@ -223,9 +260,23 @@ def _write_health(started: float, summary: dict | None,
+         "companies_ok": summary["companies_ok"] if summary else 0,
+         "companies_failed": ([f["company"] for f in summary["companies_failed"]]
+                              if summary else []),
++        "companies_deferred": ([d["company"] for d in
++                                summary.get("companies_deferred") or []]
++                               if summary else []),
+         "new_count": summary["new_count"] if summary else 0,
+         "removed_count": summary["removed_count"] if summary else 0,
++        "out_of_scope_count": (summary.get("out_of_scope_count", 0)
++                               if summary else 0),
+     }
++    # The slow lane's own account of itself: per board, how it was fetched,
++    # what it cost, and which job families were paged or skipped. This is the
++    # only durable copy -- LAST_RUN_NOTES dies with the process.
++    lane = dict(wl.workday.LAST_LANE_NOTES)
++    if lane:
++        lane["boards"] = {
++            slug: {"status": status, **_board_note(slug)}
++            for slug, status in (lane.get("boards") or {}).items()}
++        health["workday_lane"] = lane
+     if error:
+         health["error"] = error
+     try:
+@@ -236,13 +287,90 @@ def _write_health(started: float, summary: dict | None,
+     return ok
+ 
+ 
+-async def run() -> dict:
+-    fetch = await wl.fetch_all_with_status()
++def _board_note(slug: str) -> dict:
++    """The auditable part of one Workday board's LAST_RUN_NOTES entry."""
++    note = wl.workday.LAST_RUN_NOTES.get(slug) or {}
++    if not note:
++        return {}
++    scope = note.get("scope") or {}
++    return {
++        "strategy": note.get("strategy"), "rows": note.get("rows"),
++        "list_requests": note.get("requests"),
++        "detail_requests": note.get("detail_requests"),
++        "hydrate_deferred": note.get("hydrate_deferred"),
++        "title_matched": note.get("title_matched"),
++        "board_total": note.get("board_total"),
++        "scope_mode": scope.get("mode"), "scope_why": scope.get("why"),
++        "scope_source": scope.get("source"),
++        "families_paged": {name: fam["rows"] for name, fam in
++                           (note.get("families") or {}).items()
++                           if "skipped" not in fam},
++        "families_skipped": {name: fam["count"] for name, fam in
++                             (note.get("families") or {}).items()
++                             if "skipped" in fam},
++    }
++
++
++async def run(slow: bool = True, fast: bool = True,
++              slow_budget_s: float | None = None) -> dict:
++    """One refresh: fetch, ingest, rewrite the digest. `slow` is the Workday
++    lane, which takes many minutes; a caller that awaits this inline (the web
++    app's Refresh button) passes slow=False and gets the fast boards only, with
++    every Workday board left exactly as it was."""
++    fetch = await wl.fetch_all_with_status(fast=fast, slow=slow,
++                                           slow_budget_s=slow_budget_s)
+     summary = store.refresh_from_fetch(fetch)
+     config.DIGEST_PATH.write_text(build_digest(summary), encoding="utf-8")
+     return summary
+ 
+ 
++def _flag_value(args: list[str], name: str) -> str | None:
++    """`--name VALUE` or `--name=VALUE`, else None."""
++    for i, arg in enumerate(args):
++        if arg == name and i + 1 < len(args):
++            return args[i + 1]
++        if arg.startswith(name + "="):
++            return arg.split("=", 1)[1]
++    return None
++
++
++def _lane_report(summary: dict) -> list[str]:
++    """Plain-text account of the Workday lane for the console and refresh.log:
++    one line per board, then what was deferred and what scoping retired."""
++    lane = wl.workday.LAST_LANE_NOTES
++    out: list[str] = []
++    if lane:
++        out.append("workday lane: %d request(s), %d challenge(s), %.0f min%s"
++                   % (lane.get("requests", 0), lane.get("challenges", 0),
++                      lane.get("elapsed_s", 0) / 60,
++                      " - " + lane["stopped"] if lane.get("stopped") else ""))
++        for slug, status in (lane.get("boards") or {}).items():
++            note = _board_note(slug)
++            if not note:
++                out.append(f"  {status:10} {slug}")
++                continue
++            paged, skipped = note["families_paged"], note["families_skipped"]
++            scope = (f"{len(paged)} families paged ({sum(paged.values())} rows), "
++                     f"{len(skipped)} skipped ({sum(skipped.values())} rows)"
++                     if note["scope_mode"] == "scoped"
++                     else f"whole board ({note.get('scope_why') or 'families: all'})")
++            out.append(
++                f"  {status:10} {slug}: {note['strategy']}, {note['rows']} rows, "
++                f"{note['list_requests']} list + {note['detail_requests']} "
++                f"detail requests, {note['hydrate_deferred']} details left; "
++                f"{scope}")
++    deferred = summary.get("companies_deferred") or []
++    if deferred:
++        out.append("deferred (not failed): " + ", ".join(
++            sorted(d["company"] for d in deferred)))
++    for r in summary.get("scope_retired") or []:
++        out.append(f"  out of scope: {r['company']} - {r['retired']} retired, "
++                   f"{r['baseline_passing']} baseline-passing"
++                   + (" (" + "; ".join(r["titles"][:3]) + ")"
++                      if r["titles"] else ""))
++    return out
++
++
+ def main() -> int:
+     # `--near-misses` reports on what the title gate already discarded (JOB-115)
+     # and returns without touching the network. Checked by hand rather than with
+@@ -257,9 +385,24 @@ def main() -> int:
+         spec.loader.exec_module(near_misses)
+         return near_misses.main()
+ 
++    args = sys.argv[1:]
++    slow, fast = "--no-workday" not in args, "--workday-only" not in args
++    if not slow and not fast:
++        print("refresh FAILED: --no-workday and --workday-only together "
++              "leave nothing to fetch")
++        return 2
++    budget_s = None
++    raw = _flag_value(args, "--workday-budget-min")
++    if raw is not None:
++        try:
++            budget_s = float(raw) * 60
++        except ValueError:
++            print("refresh FAILED: --workday-budget-min needs a number")
++            return 2
++
+     started = time.monotonic()
+     try:
+-        summary = asyncio.run(run())
++        summary = asyncio.run(run(slow=slow, fast=fast, slow_budget_s=budget_s))
+     except Exception as exc:  # health file must exist even on a crash
+         _write_health(started, None, error=f"{type(exc).__name__}: {exc}")
+         print("refresh FAILED: " + ascii(f"{type(exc).__name__}: {exc}"))
+@@ -273,6 +416,8 @@ def main() -> int:
+           f"-> {config.DIGEST_PATH}")
+     for f in summary["companies_failed"]:
+         print(f"  failed: {f['company']} ({f.get('consecutive', 1)}x) - {f['reason']}")
++    for line in _lane_report(summary):
++        print(ascii(line)[1:-1])
+     ok = _write_health(started, summary)
+     if not ok:
+         print("refresh FAILED: no board fetched successfully")
+diff --git a/src/store.py b/src/store.py
+index 52f5f8a..bba88f9 100644
+--- a/src/store.py
++++ b/src/store.py
+@@ -156,6 +156,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
+                 "INTEGER NOT NULL DEFAULT 0")
+         conn.execute("PRAGMA user_version=5")
+         conn.commit()
++    if version < 6:
++        # Schema v6 (Workday slow lane). `family` is the job family a Workday
++        # row was paged under, and `removed_reason` says WHY removed_at is set:
++        # NULL = absent from a complete fetch of its board (or its board left
++        # the watchlist), 'out_of_scope' = the lane no longer pages its family,
++        # so the employer may well still list it. The two run-log columns keep
++        # deferred boards and scope retirements out of the failure and removal
++        # counts they would otherwise distort.
++        cols = {r[1] for r in conn.execute("PRAGMA table_info(postings)")}
++        if "family" not in cols:
++            conn.execute("ALTER TABLE postings ADD COLUMN family TEXT")
++        if "removed_reason" not in cols:
++            conn.execute("ALTER TABLE postings ADD COLUMN removed_reason TEXT")
++        cols = {r[1] for r in conn.execute("PRAGMA table_info(refresh_runs)")}
++        if "companies_deferred" not in cols:
++            conn.execute(
++                "ALTER TABLE refresh_runs ADD COLUMN companies_deferred TEXT")
++        if "out_of_scope_count" not in cols:
++            conn.execute(
++                "ALTER TABLE refresh_runs ADD COLUMN out_of_scope_count INTEGER")
++        conn.execute("PRAGMA user_version=6")
++        conn.commit()
+ 
+ 
+ def _now() -> str:
+@@ -242,6 +264,23 @@ def dark_boards(threshold: int = _DARK_RUNS,
+             and f.get("consecutive", 1) >= threshold}
+ 
+ 
++def board_last_seen(ats: str) -> dict:
++    """{slug: newest last_seen across that board's rows} for one ATS.
++
++    The Workday slow lane orders its boards by this, oldest first. last_seen
++    only moves when a board's fetch is ingested, and the lane discards a board
++    it could not finish, so this is "when did a fetch of this board last
++    land". A board with no rows at all is absent and sorts first.
++    """
++    conn = connect()
++    try:
++        return {r["slug"]: r["seen"] for r in conn.execute(
++            "SELECT slug, MAX(last_seen) AS seen FROM postings "
++            "WHERE ats=? GROUP BY slug", (ats,))}
++    finally:
++        conn.close()
++
++
+ def store_age_hours() -> float | None:
+     """Hours since the last refresh run, or None if the store has never run."""
+     if not config.POSTINGS_DB_PATH.exists():
+@@ -283,6 +322,15 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+     only sees boards still failing. Repointing Temporal Technologies from
+     greenhouse/temporaltechnologies to ashby/temporal is the first edit that
+     would have hit it, with 53 undead rows carrying dead 404 apply URLs.
++
++    Two more inputs arrived with the Workday slow lane (schema v6), both
++    optional so older callers are unaffected. `deferred` lists boards this run
++    did not fetch to the end for a reason that is ours rather than the board's;
++    they are skipped by the removal pass exactly like a failure, but logged
++    apart from failures (see the run log below). `scopes` names, per Workday
++    board, the job families that were paged; for those boards an absent row is
++    either gone from a paged family (ordinary grace) or outside the paged
++    families (retired at once with removed_reason='out_of_scope').
+     """
+     criteria = config.load_search_criteria().get("baseline", {})
+     excluded = criteria.get("excluded_seniority") or []
+@@ -371,6 +419,15 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+                         (now, extract.seniority_flag(p["title"], excluded),
+                          p.get("posted"), locations.parse_posted(p.get("posted")),
+                          *key))
++            # Schema v6. A sighting clears whatever reason the row was retired
++            # for, and a provider that knows the row's job family (Workday,
++            # when it pages by family) records it; one that does not leaves
++            # the stored value alone.
++            if p.get("family") or (row is not None and row["removed_at"]):
++                conn.execute(
++                    "UPDATE postings SET family=COALESCE(?, family), "
++                    "removed_reason=NULL WHERE ats=? AND slug=? AND job_id=?",
++                    (p.get("family") or None, *key))
+ 
+         # Removal pass — ONLY over boards whose fetch was successful AND
+         # complete. A board that errored proves nothing about its postings, and
+@@ -382,17 +439,67 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+         failed_names = {e["company"] for e in errors}
+         incomplete_names = {e["company"]
+                             for e in fetch_result.get("incomplete", [])}
+-        no_removals = failed_names | incomplete_names
+-        removed = pending_removal = 0
++        # DEFERRED boards (schema v6): not fetched to the end this run for a
++        # reason that is ours -- the slow lane was switched off, ran out of
++        # time, or was rate-limited. Like a failure it proves nothing about
++        # removals; unlike one it is not the board's fault (see the run log
++        # below for how the two are told apart over several runs).
++        deferrals = [d for d in fetch_result.get("deferred", [])
++                     if d["company"] not in failed_names]
++        deferred_names = {d["company"] for d in deferrals}
++        no_removals = failed_names | incomplete_names | deferred_names
++        # Boards fetched by job family: {slug: {"selected": [family, ...]}}.
++        scopes = fetch_result.get("scopes") or {}
++        removed = pending_removal = out_of_scope = 0
++        scope_retired: list[dict] = []
+         for co in watchlist:
+             if co["name"] in no_removals:
+                 continue
+             board = ((co.get("ats") or "").lower(), co.get("slug", ""))
+             current = seen_by_board.get(board, set())
+-            active = [r["job_id"] for r in conn.execute(
+-                "SELECT job_id FROM postings WHERE ats=? AND slug=? "
+-                "AND removed_at IS NULL", board)]
++            active = {r["job_id"]: r["family"] for r in conn.execute(
++                "SELECT job_id, family FROM postings WHERE ats=? AND slug=? "
++                "AND removed_at IS NULL", board)}
+             gone = [jid for jid in active if jid not in current]
++            scope = scopes.get(board[1])
++            if scope is not None and gone:
++                # A SCOPED fetch saw only the families it paged, so absence
++                # means two different things. A row filed under a paged family
++                # was looked for and not found: it takes the ordinary grace
++                # below. Every other absent row -- filed under a family that
++                # is not paged, or never filed at all because it predates
++                # scoping -- was not looked for, and never will be: it is
++                # retired NOW with removed_reason='out_of_scope', so no row is
++                # left active that nothing will ever re-see, and so "we stopped
++                # looking" stays distinguishable from "the employer took it
++                # down". If a later run pages its family again and finds it,
++                # the sighting relists it like any other returning row.
++                selected = set(scope.get("selected") or [])
++                outside = [jid for jid in gone if active[jid] not in selected]
++                gone = [jid for jid in gone if active[jid] in selected]
++                passing: list[str] = []
++                for i in range(0, len(outside), 500):
++                    chunk = outside[i:i + 500]
++                    marks = ','.join('?' * len(chunk))
++                    # Counted BEFORE they are retired: baseline-passing rows in
++                    # here are what the family keywords cost, and the number
++                    # the keyword set is tuned against.
++                    passing += [r["title"] for r in conn.execute(
++                        f"SELECT title, location, remote, salary_max FROM "
++                        f"postings WHERE ats=? AND slug=? AND job_id IN "
++                        f"({marks})", (*board, *chunk))
++                        if passes_baseline(dict(r), criteria)[0]]
++                    conn.execute(
++                        f"UPDATE postings SET removed_at=?, "
++                        f"removed_reason='out_of_scope' "
++                        f"WHERE ats=? AND slug=? AND job_id IN ({marks})",
++                        (now, *board, *chunk))
++                if outside:
++                    out_of_scope += len(outside)
++                    scope_retired.append({
++                        "company": co["name"], "retired": len(outside),
++                        "baseline_passing": len(passing),
++                        "titles": sorted(set(passing))[:8]})
+             grace = REMOVAL_GRACE.get(board[0], 1)
+             for i in range(0, len(gone), 500):
+                 chunk = gone[i:i + 500]
+@@ -407,7 +514,8 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+             if gone:
+                 newly = conn.execute(
+                     "SELECT COUNT(*) FROM postings WHERE ats=? AND slug=? "
+-                    "AND removed_at=?", (*board, now)).fetchone()[0]
++                    "AND removed_at=? AND removed_reason IS NULL",
++                    (*board, now)).fetchone()[0]
+                 removed += newly
+                 pending_removal += len(gone) - newly
+ 
+@@ -437,12 +545,54 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+ 
+         # Run log, with consecutive-failure tracking for board health.
+         prev = last_run(conn)
+-        prev_consec = {}
++        prev_failed, prev_deferred = {}, {}
+         if prev and prev.get("companies_failed"):
+-            prev_consec = {f["company"]: f.get("consecutive", 1)
++            prev_failed = {f["company"]: f
+                            for f in json.loads(prev["companies_failed"])}
++        if prev and prev.get("companies_deferred"):
++            prev_deferred = {d["company"]: d
++                             for d in json.loads(prev["companies_deferred"])}
++        prev_consec = {name: f.get("consecutive", 1)
++                       for name, f in prev_failed.items()}
+         failed = [{**e, "consecutive": prev_consec.get(e["company"], 0) + 1}
+                   for e in errors]
++        # Deferred boards. Two kinds, told apart by `counts`:
++        #   * counts False -- its lane did not run at all (the web app's fast
++        #     refresh skips Workday). Nothing was learned, so the board's
++        #     health is carried over exactly as the previous run left it. That
++        #     carry matters: without it one click of Refresh would wipe every
++        #     Workday board out of the failure log and reset its dark counter.
++        #   * counts True -- the lane ran and did not finish this board (time
++        #     budget, or a rate-limit challenge that would not clear). One such
++        #     run is routine and is NOT a failure. A streak of them is a board
++        #     we cannot reach, so the streak is kept and, at _DARK_RUNS, the
++        #     board is logged as failed with that streak as its `consecutive`
++        #     -- which is what dark_boards() and the digest read, so a
++        #     permanent block cannot hide behind the word "deferred".
++        deferred_log = []
++        for d in deferrals:
++            name = d["company"]
++            counts = bool(d.get("counts"))
++            if name in prev_failed:
++                # Already failing. A run that tried and came up short extends
++                # the streak; one that did not look carries the old entry over
++                # verbatim, flagged so nobody reads it as a fresh result.
++                if counts:
++                    failed.append({"company": name,
++                                   "reason": d.get("reason", ""),
++                                   "consecutive": prev_consec[name] + 1})
++                else:
++                    failed.append({**prev_failed[name], "carried": True})
++                continue
++            streak = int(prev_deferred.get(name, {}).get("streak", 0)) \
++                + int(counts)
++            if counts and streak >= _DARK_RUNS:
++                failed.append({"company": name, "consecutive": streak,
++                               "reason": "deferred %d runs in a row: %s"
++                                         % (streak, d.get("reason", ""))})
++            else:
++                deferred_log.append({**d, "streak": streak})
++        companies_ok = len(watchlist) - len(failed) - len(deferred_log)
+         # Hours since the previous run (read before this run is inserted);
+         # the digest uses it to flag missed scheduled runs.
+         prev_gap_hours = None
+@@ -473,18 +623,26 @@ def refresh_from_fetch(fetch_result: dict) -> dict:
+             "INSERT INTO refresh_runs (run_at, total_scanned, new_count, "
+             "removed_count, relisted_count, companies_ok, companies_failed, "
+             "new_qualifying, new_title_matched, "
+-            "new_qualifying_roles, new_title_matched_roles) "
+-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
++            "new_qualifying_roles, new_title_matched_roles, "
++            "companies_deferred, out_of_scope_count) "
++            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             (now, len(postings), len(new_rows), removed, relisted,
+-             len(watchlist) - len(failed), json.dumps(failed),
++             companies_ok, json.dumps(failed),
+              new_qualifying, new_title_matched,
+-             new_qualifying_roles, new_title_matched_roles))
++             new_qualifying_roles, new_title_matched_roles,
++             json.dumps(deferred_log), out_of_scope))
+         conn.commit()
+         return {"run_at": now, "total_scanned": len(postings),
+                 "new_count": len(new_rows), "removed_count": removed,
+                 "relisted_count": relisted, "new_rows": new_rows,
+                 "pending_removal": pending_removal,
+-                "companies_ok": len(watchlist) - len(failed),
++                # Scope retirements are reported apart from removed_count: they
++                # are our decision to stop looking, not the employer's to stop
++                # hiring, and on the day scoping starts they would swamp it.
++                "out_of_scope_count": out_of_scope,
++                "scope_retired": scope_retired,
++                "companies_deferred": deferred_log,
++                "companies_ok": companies_ok,
+                 "prev_gap_hours": prev_gap_hours,
+                 "new_qualifying": new_qualifying,
+                 "new_title_matched": new_title_matched,
+diff --git a/tests/test_refresh_removals.py b/tests/test_refresh_removals.py
+index 1c8b8a4..4dd7185 100644
+--- a/tests/test_refresh_removals.py
++++ b/tests/test_refresh_removals.py
+@@ -175,7 +175,9 @@ def test_migration_v4_to_v5_adds_missed_runs():
+     store._migrate(conn)
+     cols = {r[1] for r in conn.execute("PRAGMA table_info(postings)")}
+     assert "missed_runs" in cols
+-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
++    # >= 5: the v5 step ran. Later schema versions (v6 added the Workday
++    # family/removed_reason columns) run after it in the same call.
++    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 5
+     assert conn.execute("SELECT missed_runs FROM postings").fetchone()[0] == 0
+     conn.close()
+ 
+diff --git a/tests/test_workday_sourcing.py b/tests/test_workday_sourcing.py
+index 89196aa..dfbd032 100644
+--- a/tests/test_workday_sourcing.py
++++ b/tests/test_workday_sourcing.py
+@@ -20,7 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ from src import store                      # noqa: E402
+ from src.providers import workday          # noqa: E402
+ 
+-COMPANY = {"name": "Workday", "ats": "workday", "slug": "workday:wd5:Workday"}
++# `families: all` pins these tests to the whole-board strategies (full paging
++# and the complete partition) they were written for. The default is now family
++# SCOPING, which has its own suite in tests/test_workday_lane.py.
++COMPANY = {"name": "Workday", "ats": "workday", "slug": "workday:wd5:Workday",
++           "families": "all"}
++
++# No pacing here: every request in this file goes to a fake client, and the
++# process-wide pacer would otherwise sleep between them. Pacing and challenge
++# handling are tested with an injected clock in tests/test_workday_lane.py.
++workday._PACER.interval = 0
+ 
+ LIST_ROW = {
+     "title": "Sr Product Manager - VNDLY",
+@@ -865,7 +874,10 @@ def test_a_transient_failure_succeeds_on_the_second_attempt():
+ 
+ 
+ def test_every_transient_status_is_retried():
+-    for status in [429, 500, 502, 503, 504]:
++    # 429 is no longer in this list: it is a rate-limit challenge, which is
++    # waited out by the pacer or deferred, never re-fired on a 0.5s backoff
++    # (see test_workday_lane.py).
++    for status in [500, 502, 503, 504]:
+         client = _FlakyClient([_page(1, 0)], script={"JR0": [status]})
+         client.total = 1
+         client.detail = DETAIL

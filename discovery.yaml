@@ -14,8 +14,10 @@ yc:
 
 # VC portfolio job boards powered by Consider (api-boards/search-jobs).
 # Jobs on these boards link to the company's real ATS, so slugs come out exact.
-# To add a fund: find its portfolio jobs site, confirm the footer says
-# "Powered by Consider", and guess board_id from the fund's name.
+# To add a fund: find its portfolio jobs site and confirm the footer says
+# "Powered by Consider". The run reads the board's id from the page itself, so
+# board_id here is only a fallback (ids are not guessable from the fund name).
+# All 18 below answered the run's own code on 2026-12-15.
 consider_boards:
   - name: a16z
     url: https://portfoliojobs.a16z.com
@@ -23,7 +25,92 @@ consider_boards:
   - name: usv
     url: https://jobs.usv.com
     board_id: union-square-ventures
+  - name: lightspeed
+    url: https://jobs.lsvp.com
+    board_id: lightspeed
+  - name: sequoia
+    url: https://jobs.sequoiacap.com
+    board_id: sequoia-capital
+  - name: gv
+    url: https://jobs.gv.com
+    board_id: gv
+  - name: bain-capital-ventures
+    url: https://jobs.baincapitalventures.com
+    board_id: bain-ventures
+  - name: bessemer
+    url: https://jobs.bvp.com
+    board_id: bessemer-ventures
+  - name: ivp
+    url: https://careers.ivp.com
+    board_id: ivp
+  - name: felicis
+    url: https://jobs.felicis.com
+    board_id: felicis
+  - name: kleiner-perkins
+    url: https://jobs.kleinerperkins.com
+    board_id: kleiner-perkins
+  - name: first-round
+    url: https://jobs.firstround.com
+    board_id: first-round-capital
+  - name: forerunner
+    url: https://jobs.forerunnerventures.com
+    board_id: forerunner-ventures
+  - name: abstract
+    url: https://jobs.abstractvc.com
+    board_id: abstract-ventures
+  - name: qed
+    url: https://careers.qedinvestors.com
+    board_id: qed-investors
+  - name: contrary
+    url: https://jobs.contrary.com
+    board_id: contrary
+  - name: costanoa
+    url: https://jobs.costanoa.vc
+    board_id: costanoa-ventures
+  - name: tenoneten          # Los Angeles
+    url: https://jobs.tenoneten.net
+    board_id: tenoneten-ventures
+  - name: amplify-la         # Los Angeles
+    url: https://jobs.amplify.la
+    board_id: amplify-la
+
+# Published ATS slug lists: open-source company -> board lists, far larger than
+# the watchlist. Each row names an exact board, so nothing is guessed, but a
+# list carries no quality signal: a board that is also on a VC board above
+# keeps the VC attribution. The files are parsed as untrusted data (strict slug
+# pattern, capped names, bad rows skipped); a list that fails to download shows
+# under "Source errors" in the report and the run carries on.
+#
+# Entry keys: name (shown as `sluglist:<name>` in the report), ats
+# (ashby | greenhouse | lever | workday), url (https), enabled, and optionally
+# format (csv default, or json: a list of objects or of bare slugs) and
+# slug_column / name_column / url_column (defaults slug / name / url).
+# Lists are drained in the order written here, so keep the best-yielding first
+# (sampled 2026-12-15: ~10% of Ashby boards have a qualifying role, ~3% of
+# Greenhouse, ~1% of Lever).
+slug_lists:
+  - name: kalil0321-ashby    # MIT, data CC0; ~4,200 rows
+    ats: ashby
+    url: https://raw.githubusercontent.com/kalil0321/ats-scrapers/main/ats-companies/ashby.csv
+    enabled: true
+  - name: kalil0321-greenhouse   # ~7,300 rows
+    ats: greenhouse
+    url: https://raw.githubusercontent.com/kalil0321/ats-scrapers/main/ats-companies/greenhouse.csv
+    enabled: true
+  - name: kalil0321-lever    # ~2,400 rows
+    ats: lever
+    url: https://raw.githubusercontent.com/kalil0321/ats-scrapers/main/ats-companies/lever.csv
+    enabled: true
+  - name: kalil0321-workday  # ~5,400 rows; off while Workday is rate-limited here
+    ats: workday             # slug is read from the row's url (tenant, shard, site)
+    url: https://raw.githubusercontent.com/kalil0321/ats-scrapers/main/ats-companies/workday.csv
+    enabled: false
 
 limits:
-  max_probes_per_run: 250    # companies probed per run; the rest stay queued
+  max_probes_per_run: 250    # YC + VC-board companies probed per run; the rest stay queued
   probe_concurrency: 8       # parallel board probes (matches refresh etiquette)
+  reprobe_after_days: 14     # re-probe a YC/VC candidate, or a listed board with qualifying roles
+  max_list_probes_per_run: 500   # slug-list boards probed per run, on top of the above
+  list_reprobe_idle_days: 90 # re-probe a listed board that was dead or had no qualifying role
+  max_list_rows: 20000       # rows read from any one list
+  report_max_rows: 150       # proposals shown in the report table (0 = no cap)

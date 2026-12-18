@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { addWatchlistCompany, monogram } from '../api'
 import type { AgentChat } from '../chat'
-import type { ChatMessage, WatchlistCompany } from '../types'
+import type { ChatMessage, DraftSummary, WatchlistCompany } from '../types'
+import CraftMenu, { type CraftChoice } from './CraftMenu'
+import DraftCard, { KIND_TAG } from './DraftCard'
 
-const CHIPS = ['/find-jobs ', '/apply-batch ', '/tailor-application ', 'add to watchlist ']
-const CHIP_LABELS = ['/find-jobs', '/apply-batch', '/tailor-application', 'update watchlist']
+const CHIPS = ['/find-jobs ', '/apply-batch ', '/tailor-application ', '/craft ', 'add to watchlist ']
+const CHIP_LABELS = ['/find-jobs', '/apply-batch', '/tailor-application', '/craft', 'update watchlist']
 const AUTONOMOUS_COMMANDS = /^\/(find-jobs|apply-to-job|apply-batch)\s/
 
 interface Props {
@@ -13,16 +15,47 @@ interface Props {
   setAutonomous: (v: boolean) => void
   watchlist: WatchlistCompany[]
   refreshWatchlist: () => void
+  drafts: DraftSummary[]
+  openDraft: (id: string) => void
+  onCraft: (choice: CraftChoice) => void
+  onOpenBatch: () => void
 }
 
+/* Drafts the user still has to act on: written-but-unapproved, blank
+   template pages, or a pending agent revision. */
+const awaitingUser = (d: DraftSummary) =>
+  d.status === 'draft' || d.status === 'blank' || (d.has_proposed && d.status !== 'superseded')
+
 export default function ChatPage({
-  chat, autonomous, setAutonomous, watchlist, refreshWatchlist,
+  chat, autonomous, setAutonomous, watchlist, refreshWatchlist, drafts, openDraft, onCraft, onOpenBatch,
 }: Props) {
   const [input, setInput] = useState('')
   const [watchInput, setWatchInput] = useState('')
   const [watchError, setWatchError] = useState('')
+  const [penOpen, setPenOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
+  const penRef = useRef<HTMLDivElement>(null)
+
+  const byId = useMemo(() => new Map(drafts.map((d) => [d.id, d])), [drafts])
+  const awaiting = chat.draftIds.map((id) => byId.get(id))
+    .filter((d): d is DraftSummary => !!d && awaitingUser(d))
+  /* The queue moves on once every draft the current step produced is
+     approved (or replaced by a newer one). */
+  const gate = chat.gateDraftIds.map((id) => byId.get(id))
+  const gateOpen = gate.length > 0 && gate.every((d) => d && (d.status === 'approved' || d.status === 'superseded'))
+  useEffect(() => {
+    if (gateOpen && !chat.typing && chat.connected && chat.queue.length) chat.releaseQueue()
+  }, [gateOpen, chat])
+
+  useEffect(() => {
+    if (!penOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (!penRef.current?.contains(e.target as Node)) setPenOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [penOpen])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -82,7 +115,12 @@ export default function ChatPage({
 
         <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '26px 30px 8px' }}>
           <div style={{ maxWidth: 720, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 18 }}>
-            {chat.messages.map((m, i) => <Message key={i} m={m} />)}
+            {chat.messages.map((m, i) => (
+              m.draft
+                ? <DraftCard key={i} summary={byId.get(m.draft.id)} event={m.draft.event}
+                    onOpen={() => openDraft(m.draft!.id)} />
+                : <Message key={i} m={m} />
+            ))}
             {chat.typing && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 2px' }}>
                 {[0, 0.2, 0.4].map((d) => (
@@ -98,6 +136,8 @@ export default function ChatPage({
 
         <div style={{ padding: '14px 30px 20px' }}>
           <div style={{ maxWidth: 720, margin: '0 auto' }}>
+            <WaitingBar chat={chat} awaiting={awaiting} gateOpen={gateOpen} openDraft={openDraft}
+              onOpenBatch={onOpenBatch} />
             <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
               {CHIPS.map((c, i) => (
                 <button key={c} onClick={() => { setInput(c); taRef.current?.focus() }} style={{
@@ -136,6 +176,30 @@ export default function ChatPage({
                   padding: '5px 0', maxHeight: 120, overflow: 'hidden',
                 }}
               />
+              <div style={{ position: 'relative', marginBottom: 2 }} ref={penRef}>
+                <button className={`iconbtn${penOpen ? ' on' : ''}`} title="Craft from blank"
+                  aria-label="Craft from blank" aria-expanded={penOpen}
+                  onClick={() => setPenOpen((o) => !o)}
+                  style={{ width: 34, height: 34, borderRadius: 10 }}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+                  </svg>
+                </button>
+                {penOpen && (
+                  <div style={{
+                    position: 'absolute', bottom: 'calc(100% + 8px)', right: 0, zIndex: 20, width: 330,
+                    background: 'var(--bg-card)', border: '1px solid var(--border-3)', borderRadius: 12,
+                    padding: 6, boxShadow: '0 12px 30px rgba(0,0,0,0.22)',
+                  }}>
+                    <CraftMenu variant="inline" onCraft={(choice) => {
+                      setPenOpen(false)
+                      if (choice === 'template') { setInput('/craft template '); taRef.current?.focus() }
+                      else onCraft(choice)
+                    }} />
+                  </div>
+                )}
+              </div>
               <label style={{
                 display: 'flex', alignItems: 'center', gap: 7, padding: '6px 10px',
                 borderRadius: 20, cursor: 'pointer', marginBottom: 2,
@@ -306,6 +370,56 @@ function Message({ m }: { m: ChatMessage }) {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/* Replaces the old "Up next / Continue" box: the user acts on drafts, and
+   approving them is what lets the agent (and any queued step) continue. */
+function WaitingBar({ chat, awaiting, gateOpen, openDraft, onOpenBatch }: {
+  chat: AgentChat; awaiting: DraftSummary[]; gateOpen: boolean; openDraft: (id: string) => void
+  onOpenBatch: () => void
+}) {
+  const queued = chat.queue.length
+  if (!awaiting.length && !queued) return null
+  const companies = [...new Set(awaiting.map((d) => d.job?.company).filter(Boolean))]
+  const kinds = [...new Set(awaiting.map((d) => KIND_TAG[d.kind].toLowerCase()))]
+  // A step that produced no drafts (e.g. the agent asked a question) can't
+  // open the gate; let the user move the queue on by hand.
+  const stuck = queued > 0 && !awaiting.length && !chat.typing && !gateOpen && chat.gateDraftIds.length === 0
+  return (
+    <div style={{
+      marginBottom: 10, padding: '10px 14px', background: 'var(--amber-soft)',
+      border: '1px solid var(--amber-border)', borderRadius: 12, fontSize: 12.5,
+      color: 'var(--amber-text)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+    }}>
+      <span style={{ flex: 1, minWidth: 200 }}>
+        {awaiting.length > 0 ? (
+          <>
+            <b>Waiting on you.</b> Approve the {companies.length ? `${companies.join(', ')} ` : ''}
+            {kinds.join(', ')} and the agent continues.
+          </>
+        ) : stuck ? (
+          <><b>{queued} queued.</b> The last step produced nothing to approve.</>
+        ) : (
+          <><b>{queued} queued</b>, starting once the current drafts are approved.</>
+        )}
+        {queued > 0 && awaiting.length > 0 && ` Then ${queued} more queued.`}
+      </span>
+      {new Set(awaiting.map((d) => d.job?.slug).filter(Boolean)).size > 1 ? (
+        <button className="btn-primary" style={{ padding: '6px 12px', fontSize: 12.5 }}
+          onClick={onOpenBatch}>Review batch</button>
+      ) : awaiting.length > 0 && (
+        <button className="btn-primary" style={{ padding: '6px 12px', fontSize: 12.5 }}
+          onClick={() => openDraft(awaiting[0].id)}>
+          Review {awaiting.length} draft{awaiting.length > 1 ? 's' : ''}
+        </button>
+      )}
+      {stuck && (
+        <button className="btn-soft" style={{ padding: '6px 12px', fontSize: 12.5 }}
+          disabled={!chat.connected} onClick={chat.releaseQueue}>Send next</button>
+      )}
+      {queued > 0 && <button className="linkbtn" onClick={chat.clearQueue}>Clear queue</button>}
     </div>
   )
 }

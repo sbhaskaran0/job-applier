@@ -85,6 +85,10 @@ class ActiveProfile:
     def resume_docx(self) -> Path:
         return self.root / "resume.docx"
 
+    @property
+    def cover_letter_template_docx(self) -> Path:
+        return self.root / "cover_letter_template.docx"
+
     # --- per-user data ----------------------------------------------------
     @property
     def data_dir(self) -> Path:
@@ -99,8 +103,17 @@ class ActiveProfile:
         return self.data_dir / "applications.json"
 
     @property
+    def workday_accounts_json(self) -> Path:
+        # tenant host -> {email, status, timestamps}; never a password
+        return self.data_dir / "workday_accounts.json"
+
+    @property
     def prep_dir(self) -> Path:
         return self.data_dir / "prep"
+
+    @property
+    def drafts_dir(self) -> Path:
+        return self.data_dir / "drafts"  # one JSON per draft (src/drafts.py)
 
     @property
     def resumes_dir(self) -> Path:
@@ -120,9 +133,13 @@ class ActiveProfile:
     def secrets_dir(self) -> Path:
         return self.root / "secrets"
 
+    @property
+    def credentials_yaml(self) -> Path:
+        return self.secrets_dir / "credentials.yaml"  # local-only, user-written
+
     def ensure_dirs(self) -> None:
         for d in (self.context_dir, self.data_dir, self.prep_dir,
-                  self.resumes_dir, self.runtime_dir):
+                  self.drafts_dir, self.resumes_dir, self.runtime_dir):
             d.mkdir(parents=True, exist_ok=True)
 
 
