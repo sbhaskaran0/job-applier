@@ -4,10 +4,10 @@ An AI job-application agent that runs inside **Claude Code**. It finds high-qual
 product/strategy roles across a curated company watchlist and fills out their
 application forms — intelligently, and **never submitting without your
 say-so**. Applications run on Greenhouse, Lever and Ashby. Workday sourcing is
-**verified live**; the Workday **apply** path has completed one real
-application (Capital One, 2026-11-13), but only with a Chrome-extension
-fallback for the form widgets the built-in browser could not drive, so it is
-**partly verified, not yet routine**.
+**verified live**; the Workday **apply** path has completed two real
+applications at Capital One: 2026-11-13 with a Chrome-extension fallback, and
+2026-12-21 in the built-in browser end to end except a hand-picked School
+field. It is **partly verified, not yet routine**.
 
 Claude Code is the reasoner; a local **MCP server** gives it a real browser
 (Playwright, **50 tools**), your profile/history/knowledge base, and live jobs from company
@@ -187,7 +187,7 @@ flowchart TD
     INC -- "no" --> RM["ingest trusts absence<br/>= removed, as normal"]
 ```
 
-### Workday apply (built, first live run done, partly verified)
+### Workday apply (built, two live runs done, partly verified)
 
 On 2026-11-13 the first Workday application was completed and submitted:
 Capital One, "Product Manager: Capital One Shopping". It took two browsers. The
@@ -200,6 +200,14 @@ registry** and a **"technical failure" flag** were added (below), but those
 fixes are checked by tests and simulated pages only. They have **not yet been
 run against a live tenant**. Also open: the Country Phone Code read-back fix
 (`docs/handoff-workday-multiselect.md`).
+
+On 2026-12-21 a second Capital One application (Senior Associate, Data
+Scientist) went through all six steps and submit in the built-in browser with
+no Chrome lane. The user picked the two School values by hand. Gaps seen on
+that run (dates reported `not_found` by `fill_repeating_section`, School
+search not committing, Country Phone Code reading back empty, a real submit
+returned as `attempted`) are listed in `SESSION_HANDOFF.md` and
+`docs/tracker-pending.md`.
 
 Entry and sign-in come first. `start_application` clicks only entry controls
 (Apply, Apply Manually, "Sign in with email"); it never clicks Autofill with

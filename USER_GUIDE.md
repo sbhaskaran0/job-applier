@@ -1021,11 +1021,28 @@ from the company is the ground truth that a submit landed.
 - **A stale `OPENAI_API_KEY`** may still sit in [.env](.env) from the old version;
 it's unused now and safe to delete.
 - **Workday boards:** Postings are discovered, ranked and deep-read like any other
-board. Applying (Apply, sign-in, My Experience, wizard) has completed one real
-application (Capital One, 2026-11-13), but only with the Chrome-extension
-fallback for the form widgets, and the fixes made since are **not yet verified
-live**: expect to watch the next run. Known gaps: the Country Phone Code
-read-back fix (the multi-select item, D3) is pending, and **SSO-only tenants** (for example Snap's Google/LinkedIn
+board. Applying (Apply, sign-in, My Experience, wizard) has completed two real
+applications at Capital One: 2026-11-13 with the Chrome-extension fallback, and
+2026-12-21 in the agent's own browser (sign-in, all six steps, submit), with one
+hand step: you picked the two schools. Expect to watch the next run. Known gaps
+seen on 2026-12-21:
+  - **Country Phone Code** commits its "+1" chip but reads back empty, so the
+    fill reports a failure; confirm it on screen.
+  - **Work-history dates:** `fill_repeating_section` reported the From/To
+    month and year boxes as not found, though a plain fill of the same boxes
+    worked straight after.
+  - **School search** only finds the picker's own spelling
+    ("University of California-Los Angeles", not "University of California,
+    Los Angeles"). The comma spelling found nothing on 2026-12-21. Your
+    `profile.yaml` now uses the picker spelling, which the tool has not yet
+    been run with; if a school still will not stick, pick it by hand.
+  - Workday text fields (name, address) often report "could not verify" when
+    they are filled; the Review page text is the reliable check.
+  - **A real Workday submit can come back "attempted"**: the page moves to
+    the candidate home with "Application Submitted", which the success check
+    does not yet recognise, so it is not logged automatically. The agent reads
+    the page and logs it with `log_application`.
+  - **SSO-only tenants** (for example Snap's Google/LinkedIn
 sign-in screen) cannot be signed in by the agent; it parks and you sign in by
 hand. Workday also **never exposes salary data** anywhere in its API, so every
 Workday row shows "salary not listed", which is the platform, not a missed

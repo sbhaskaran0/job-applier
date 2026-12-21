@@ -176,3 +176,18 @@ hand-filed epic, not the "Loop backlog" epic.
 | Story | Status | Notes |
 |---|---|---|
 | Resume `replace` op keeps mixed formatting and the empty-paragraph font | done | `src/tailor.py` `_set_paragraph_text` rewrites only the changed span; empty paragraphs copy the paragraph mark's font. 4 tests in `tests/test_regenerate_resume.py`; base resume regenerated and checked (Garamond 12, bold "Skills:" only). Commit: see `git log` for "resume replace keeps formatting". |
+
+### Workday widget gaps from the Capital One run (2026-12-21)
+
+taskman was unreachable this session (connection refused). File under the
+hand-filed epic, not the "Loop backlog" epic. Details in SESSION_HANDOFF.md,
+2026-12-21 entry.
+
+| Story | Status | Notes |
+|---|---|---|
+| `fill_repeating_section` reports Workday date spinbuttons `not_found` | todo | Capital One My Experience: start `not_found` for all four roles; `fill_many` on the Month/Year spinbuttons from `read_form` worked at once |
+| Workday school search does not commit from the tool | todo | comma spelling found nothing; picker spelling is "University of California-Los Angeles" (now in `profile.yaml`, untested with the tool). Consider a short-prefix search plus pick from the visible results |
+| Workday Country Phone Code chip reads back empty | todo | `uncommitted`, `observed_value: ""` while the "+1" chip shows; the existing D3 item |
+| Workday text inputs report `verified: null` after fill | todo | name, address, postal code, LinkedIn; `read_form` reads them straight after |
+| `submit_application` misses the Workday success page | todo | landed on `/jobTasks/completed/application` with "Application Submitted"; returned `attempted`, nothing auto-logged |
+| 2026-11-13 Capital One record has `fields: []` | todo | Chrome-lane submits log no answers, so nothing reached history; consider capturing answers in the Chrome lane |

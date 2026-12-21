@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-20.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-21.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -431,6 +431,44 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-21 session: two live applications; Workday widget gaps found.**
+  No code changed; profile data only (gitignored).
+  - **Blue Rose Research, Data Scientist - Analytics** (Greenhouse): tailored
+    resume (bullet reorder, M Science "Manage" → "Managed", R added to
+    Skills at the user's word), no cover slot so no letter, essays approved
+    via the answers draft after user rewrites, submitted and confirmed.
+  - **Capital One, Senior Associate Data Scientist - Alternative Data
+    Strategy** (Workday, `autonomous` apply-batch of one URL): signed in with
+    the existing tenant account, all six steps in the Playwright browser,
+    submitted and confirmed ("Application Submitted"; candidate home shows
+    it). First Workday submit without the Chrome lane. One hand step: the
+    user picked both schools.
+  - **Workday gaps seen (not fixed):**
+    1. `fill_repeating_section("experience")` returned `start: not_found`
+       (technical) for all four roles, then `read_form` showed the
+       Month/Year spinbuttons and `fill_many` filled and verified them.
+       Education `start` the same.
+    2. School search box: typing "University of California, Los Angeles"
+       (profile spelling) left the box empty after one retry, with no
+       `options`. The picker's spelling is "University of
+       California-Los Angeles"; `profile.yaml` now uses it (untested with the
+       tool). Field of Study list has no "Quantitative Economics"; user chose
+       "Economics".
+    3. Country Phone Code returns `uncommitted`, `observed_value: ""` while
+       the screenshot shows the "+1" chip committed (the D3 read-back gap,
+       still open).
+    4. Workday text inputs (name, address, postal code, LinkedIn) return
+       `verified: null` on fill; `read_form` straight after reads them fine.
+    5. `submit_application` returned `attempted` on a real success: the page
+       moved to `/jobTasks/completed/application` and shows "Application
+       Submitted"; the success-text check did not catch it, so nothing was
+       auto-logged (logged by hand with `log_application`).
+  - **Process misses (agent, not tools):** a combined `search_history`
+    query for three conflict-of-interest questions missed an existing
+    evergreen "close relative of a government official → No"; search one
+    question at a time. The 2026-11-13 Capital One record has `fields: []`,
+    so its answers were never in history; this run saved the Capital One
+    questions under their exact labels.
 - **2026-12-20 session: resume replace keeps formatting; "no cover-letter
   slot, no letter" rule in the skills.**
   - **`src/tailor.py` `_set_paragraph_text` (used by `tailor_resume` and
