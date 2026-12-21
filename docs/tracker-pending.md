@@ -41,7 +41,7 @@ File under the hand-filed epic "Hand-filed session work (2026-10 fixes)".
 
 | Story | Status | Notes |
 |---|---|---|
-| Only craft a cover letter after confirming the form has somewhere to submit it | todo | see below |
+| Only craft a cover letter after confirming the form has somewhere to submit it | in_progress | skills updated 2026-12-20; `cover_slot` receipt signal still todo; see below |
 
 **Why.** On 2026-11-27 `/tailor-application` drafted a Stedi cover letter, the
 user reviewed and edited it, and approving it rendered `cover_letter.pdf`. At
@@ -63,6 +63,15 @@ wasted, and the user was never told before reviewing it.
 - `/apply-to-job`: the same check before any letter is drafted.
 - Keep the existing fallbacks: a file slot gets the PDF, a text field gets
   `cover_letter_text`, and Greenhouse "Enter manually" stays a manual step.
+
+**Progress 2026-12-20.** Missed a second time (Clera Agent PM: letter approved,
+Ashby form had no cover slot). The skill half is done: `tailor-application`
+step 1 now opens the form in its own tab and checks for a slot before any
+letter work (no slot, resume only), and `apply-to-job` / `apply-batch` say
+"no slot, no letter". Still todo: the `cover_slot: file|text|none` field on
+the `snapshot_job` receipt (code change). Data point for the check below: on
+Clera, uploading the resume into Ashby's "Autofill from resume" widget filled
+the Resume field and revealed no cover slot.
 
 **Check first:** whether Ashby, Lever or Greenhouse ever show a cover-letter
 slot only after the resume upload or the autofill. If they do, the
@@ -158,3 +167,12 @@ tracker keys.
 | Settle the Workday fetch approach before the feed relies on it | todo | 15 of 20 Workday boards are blocked by a Cloudflare challenge (see the section above); a hosted fetcher may fare worse |
 | **Tests to run before Phase 1** | | |
 | Four engine unknowns | todo | API key through `env`; start-up without Git Bash; skills from a plugin folder with project settings excluded; Edge against bot checks |
+
+### Resume replace keeps formatting (2026-12-20)
+
+taskman was unreachable this session (connection refused). File under the
+hand-filed epic, not the "Loop backlog" epic.
+
+| Story | Status | Notes |
+|---|---|---|
+| Resume `replace` op keeps mixed formatting and the empty-paragraph font | done | `src/tailor.py` `_set_paragraph_text` rewrites only the changed span; empty paragraphs copy the paragraph mark's font. 4 tests in `tests/test_regenerate_resume.py`; base resume regenerated and checked (Garamond 12, bold "Skills:" only). Commit: see `git log` for "resume replace keeps formatting". |

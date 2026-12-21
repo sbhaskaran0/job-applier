@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-15.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-20.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -431,6 +431,38 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-20 session: resume replace keeps formatting; "no cover-letter
+  slot, no letter" rule in the skills.**
+  - **`src/tailor.py` `_set_paragraph_text` (used by `tailor_resume` and
+    `regenerate_base_resume`).** It used to write the whole new text into the
+    paragraph's first run. Two live failures on the base resume: an empty
+    bullet the user added in Word (no runs) got a bare run in the document
+    default font instead of Garamond 12, and the Skills line (bold "Skills:"
+    run + plain runs) went entirely bold. Now it computes the common prefix
+    and suffix of old and new text and rewrites only the changed span (into
+    the run holding the first changed character, or for a pure insertion the
+    run before it); a full rewrite still lands in run 0, and text outside
+    direct runs (hyperlinks) falls back to the old behaviour. A paragraph with
+    no runs copies the paragraph mark's `rPr` (revision marks stripped).
+    4 tests in `tests/test_regenerate_resume.py`.
+  - **Base resume regenerated** from `resume.txt` (new agentic-coding bullet
+    under M Science PM, Skills line + "Agentic Coding (Claude Code), AI
+    Prototyping"); bad first attempt backed up at
+    `data/resume_backups/20261220-184348-*`. It was run from a script
+    because the MCP server still had the old code: **restart Claude Code**
+    before the next `/regenerate-resume` or `/tailor-application` that edits
+    a mixed-format or empty paragraph.
+  - **Cover-letter slot check (skills only).** A Clera Agent PM letter was
+    tailored and approved, then the Ashby form (Name, Email, Resume, LinkedIn,
+    one radio) had no cover slot: the second miss after Stedi 2026-11-27.
+    `tailor-application` step 1 now opens the form in its own tab and checks
+    for a slot before any letter work (none: resume only; can't tell: ask);
+    `apply-to-job` and `apply-batch` carry "no slot, no letter". The
+    `cover_slot` field on the `snapshot_job` receipt is still todo
+    (`docs/tracker-pending.md`). Ashby "Autofill from resume" upload filled
+    the Resume field and revealed no cover slot.
+  - **Clera Agent PM** form left filled in tab 0 awaiting the user's submit
+    (a Clera Product Manager application was submitted 2026-12-17).
 - **2026-12-15 session — sourcing research, Postings grouped by employer,
   VC-board discovery repaired, slug-list discovery source, Workday slow lane
   measured and parked.** Nothing committed; no MCP tool changed.

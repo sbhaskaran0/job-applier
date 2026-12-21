@@ -228,7 +228,10 @@ its **list** of `{prep_path, sheet_path, company}` rows):
 >   profile (via `search_context` or `get_profile_paths`), and **never type the
 >   letterhead** (code renders it from the profile when the letter is saved).
 >   Mark that sheet row `"cover_letter": true` (it becomes the job's letter
->   draft, not an essay).
+>   draft, not an essay). Draft a letter **only** for a real cover-letter field
+>   in the prep file's fields (a cover-letter text field, or a file input
+>   labelled "cover"); a job with no such field gets no letter, and you never
+>   put a letter into an unrelated free-text field.
 > - **Lint:** run `lint_text` on every free-text answer (`kind="cover_letter"` for
 >   letters) and fix every HARD failure before writing the sheet.
 >
@@ -310,7 +313,12 @@ main context). For each snapshotted job:
    when a row is marked `cover_letter: true` and `get_job_artifacts` shows no
    tailored letter yet, `create_draft(kind="cover_letter", company, job_title,
    url, content={"text": <that answer>})`. Record each job's draft ids in the
-   manifest.
+   manifest. **No slot, no letter:** never create a `cover_letter` draft for
+   a job whose snapshot has no cover-letter field (file input labelled
+   "cover" or cover-letter text field). If such a job already has a tailored
+   letter from `/tailor-application`, say at Stage C that the form cannot
+   take it. (Stedi 2026-11-27 and Clera 2026-12-20 both got approved letters
+   their Ashby forms had no place for.)
 4. **Autonomous run:** pass `status="approved"` on both calls: each draft is
    linted and approved at once (actor "autonomous"), which writes its answers
    into the sheet as `confidence: "fill"`, saves them to history and saves the

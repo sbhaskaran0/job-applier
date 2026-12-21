@@ -46,8 +46,10 @@ not use `tailor_resume` for this (it writes per-job copies under `resumes/`).
    that are only whitespace, line wrapping or bullet glyphs (`•`, `-`, `▪`).
 4. **Plan the ops** against the indexes from step 2:
    - Text changed → `{"op": "replace", "index": N, "text": "<new text>"}`
-     (the paragraph keeps its style; the new text takes the formatting of its
-     first run).
+     (the paragraph keeps its style; only the span that differs from the old
+     text is rewritten, so the unchanged prefix and suffix keep their runs'
+     formatting, and text written into an empty paragraph takes the
+     paragraph mark's font).
    - Paragraph removed from resume.txt → `{"op": "delete", "index": N}`.
    - Unchanged paragraphs get **no op**. Lightest touch: touch only what
      resume.txt actually changed.
@@ -58,9 +60,16 @@ not use `tailor_resume` for this (it writes per-job copies under `resumes/`).
      empty paragraph (e.g. a bullet) in that spot in `resume.docx` once, then
      re-run.
    - **Mixed-format paragraphs:** a paragraph whose runs mix formatting (a bold
-     title and plain dates on one line) loses that mix on `replace`. If such a
-     paragraph changed, say so in the report so the user can check it; if only
+     "Skills:" label, a bold title with plain dates) keeps that mix when the
+     edit is local (an append, a changed word). A rewrite that spans the
+     format boundary puts the new middle text in the run where the change
+     starts, so after such an edit say so in the report and check it. If only
      its unchanged part differs by whitespace, leave it alone.
+   - **Verify the formatting, not just the text.** After step 5, check that
+     each changed paragraph's runs carry the same font/size/bold as their
+     neighbours (e.g. python-docx run properties), not only that the text
+     matches. A text-only check missed a default-font bullet and an all-bold
+     Skills line on 2026-12-20.
    - Copy the user's wording exactly from resume.txt. Do not polish, reorder,
      tailor or "fix" anything: this is a sync, not an edit.
 5. **Regenerate.** `regenerate_base_resume(edits=<ops>)`. Check

@@ -208,6 +208,15 @@ issue any genuinely independent calls together in a single message.
      whose file input stays mounted, one resume re-upload is fine. Any other
      error (e.g. "index is not a cover slot") means flag it and do not retry. If no tailored cover letter exists, only fill a cover-letter
      field if the user asks.
+   - **No slot, no letter.** Draft a cover letter only for a form that can
+     take one: a file input labelled "cover" or a cover-letter text field in
+     `open_job`'s `fields`, or a "Cover Letter" section in `get_job_text()`.
+     If the user asks for a letter (or for `/tailor-application`) and the
+     form has no slot, say so before drafting anything, and draft only if
+     they still want it. Never write an optional letter into an unrelated
+     free-text field to make it fit. Missed twice: Stedi (2026-11-27) and
+     Clera Agent PM (2026-12-20) letters were drafted and approved for Ashby
+     forms with no place for them.
 5. **Craft, then gate everything in ONE answers draft** — for every essay
    (multi-line free-text field), `context` rows, `review`-confidence history
    rows, short fields gated by the exact-match rule (step 3), and anything

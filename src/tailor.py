@@ -116,17 +116,82 @@ def read_resume_template() -> dict:
 # --------------------------------------------------------------------------- #
 # Apply edits → tailored .docx (+ PDF)
 # --------------------------------------------------------------------------- #
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# Paragraph-mark rPr children that are revision marks, not character formatting.
+_MARK_ONLY = {f"{_W}ins", f"{_W}del", f"{_W}moveFrom", f"{_W}moveTo", f"{_W}rPrChange"}
+
+
 def _set_paragraph_text(paragraph, text: str) -> None:
-    """Replace a paragraph's text while KEEPING its formatting: write into the
-    first run (inheriting its font/bold/size) and blank the remaining runs. If
-    the paragraph has no runs, add one (inherits the paragraph/style default)."""
+    """Replace a paragraph's text while KEEPING its formatting, touching only
+    the span that actually changed.
+
+    The common prefix and suffix of the old and new text stay in the runs that
+    hold them, so a mixed-format line (a bold "Skills:" label followed by plain
+    text) keeps its mix when only part of it changes. The changed middle goes
+    into the run where the change starts (for a pure insertion, the run just
+    before it, the way Word continues typing). A full rewrite therefore lands
+    in the first run, as before.
+
+    A paragraph with no runs (an empty bullet added in Word) gets a new run
+    that copies the paragraph mark's character formatting, so the text takes
+    the font the user sees on the empty line rather than the style default."""
+    import copy
+
     runs = paragraph.runs
-    if runs:
+    if not runs:
+        run = paragraph.add_run(text)
+        mark = paragraph._p.find(f"{_W}pPr/{_W}rPr")
+        if mark is not None:
+            rpr = copy.deepcopy(mark)
+            for child in list(rpr):
+                if child.tag in _MARK_ONLY:
+                    rpr.remove(child)
+            old = run._r.find(f"{_W}rPr")
+            if old is not None:
+                run._r.remove(old)
+            run._r.insert(0, rpr)
+        return
+
+    old_texts = [r.text for r in runs]
+    old = "".join(old_texts)
+    if old != paragraph.text:
+        # Text outside direct runs (hyperlinks, fields): offsets would not line
+        # up, so fall back to writing the whole text into the first run.
         runs[0].text = text
         for r in runs[1:]:
             r.text = ""
-    else:
-        paragraph.add_run(text)
+        return
+    if old == text:
+        return
+
+    p = 0
+    while p < min(len(old), len(text)) and old[p] == text[p]:
+        p += 1
+    s = 0
+    while (s < min(len(old), len(text)) - p
+           and old[len(old) - 1 - s] == text[len(text) - 1 - s]):
+        s += 1
+    cut_end = len(old) - s            # old[p:cut_end] is replaced ...
+    insert = text[p:len(text) - s]    # ... by this
+
+    starts, pos = [], 0
+    for t in old_texts:
+        starts.append(pos)
+        pos += len(t)
+    # The run that receives `insert`: for a pure insertion, the run holding the
+    # character just before it (Word's typing behaviour); otherwise the run
+    # holding the first replaced character. Run 0 when neither exists.
+    anchor = p - 1 if cut_end == p else p
+    target = next((i for i, (st, t) in enumerate(zip(starts, old_texts))
+                   if st <= anchor < st + len(t)), 0)
+
+    for i, (st, t) in enumerate(zip(starts, old_texts)):
+        end = st + len(t)
+        keep_head = t[:max(0, min(p, end) - st)]
+        keep_tail = t[max(0, cut_end - st):] if cut_end < end else ""
+        new_t = keep_head + (insert if i == target else "") + keep_tail
+        if new_t != t:
+            runs[i].text = new_t
 
 
 def _delete_paragraph(paragraph) -> None:

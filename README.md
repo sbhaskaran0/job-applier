@@ -468,7 +468,10 @@ flowchart TD
     EX["context/ cover letters + writing samples<br/>(voice corpus; the template file is excluded)"] --> GCE["get_cover_letter_examples"]
     TPL["context/cover_letter_template.md<br/>(searchable, not voice corpus)"] --> AC
     GCE --> AC{"answer-crafter agent (pinned Opus)<br/>drafts: YOUR voice + JD substance<br/>(gated for your approval)"}
-    JD --> AC
+    JD --> SLOT{"cover-letter slot on the form?<br/>open_job (own tab) + get_job_text"}
+    SLOT -- "yes" --> AC
+    SLOT -- "no" --> SKIP["no letter drafted<br/>resume only, user told"]
+    SLOT -- "can't tell" --> ASK["ask the user first"]
     AC --> SCL["save_cover_letter(text)<br/>strip typed letterhead"]
     SCL --> LINT{"lint_cover_letter"}
     LINT -- "HARD fail (CL-H..)<br/>saved: false" --> AC
@@ -484,6 +487,14 @@ flowchart TD
     UP -->|"no_cover_slot"| PASTE["paste cover_letter_text<br/>into the text field"]
     UP -->|"error: landed in resume slot"| FIX["re-upload the resume,<br/>flag for the user"]
 ```
+
+Before any letter work the skill opens the application form and checks for a
+cover-letter slot (a file input labelled "cover", a cover-letter text field,
+or a "Cover Letter" section): no slot means no letter, only the tailored
+resume (2026-12-20, after two approved letters had nowhere to go). A `replace`
+op rewrites only the span of text that changed, so a bold label or other
+mixed formatting in the rest of the paragraph survives, and text written into
+an empty paragraph takes that paragraph's own font.
 
 The job folder is keyed off the **same `(company, role)` identity**
 `applications.json` dedupes on, so `/apply-to-job` and `/apply-batch`

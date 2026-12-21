@@ -58,3 +58,50 @@ def test_installs_nothing_when_pdf_export_fails(prof, monkeypatch):
     assert res["installed"] is False and "no Word" in res["note"]
     assert _texts(prof.resume_docx)[1] == "Old summary line"
     assert prof.resume_pdf.read_bytes() == b"%PDF old"
+
+
+# --- _set_paragraph_text keeps formatting outside the changed span ---------- #
+def _runs(para):
+    return [(r.text, bool(r.bold)) for r in para.runs if r.text]
+
+
+def test_append_keeps_mixed_format_label():
+    d = docx.Document()
+    para = d.add_paragraph()
+    para.add_run("Skills:").bold = True
+    para.add_run(" SQL, Python")
+    tailor._set_paragraph_text(para, "Skills: SQL, Python, Claude Code")
+    assert para.text == "Skills: SQL, Python, Claude Code"
+    assert _runs(para) == [("Skills:", True), (" SQL, Python, Claude Code", False)]
+
+
+def test_mid_edit_touches_only_the_changed_run():
+    d = docx.Document()
+    para = d.add_paragraph()
+    para.add_run("Skills:").bold = True
+    para.add_run(" SQL, Excel, Python")
+    tailor._set_paragraph_text(para, "Skills: SQL, Tableau, Python")
+    assert _runs(para) == [("Skills:", True), (" SQL, Tableau, Python", False)]
+
+
+def test_full_rewrite_lands_in_first_run():
+    d = docx.Document()
+    para = d.add_paragraph()
+    para.add_run("Alpha ")
+    para.add_run("beta")
+    tailor._set_paragraph_text(para, "Zed")
+    assert para.text == "Zed" and _runs(para) == [("Zed", False)]
+
+
+def test_empty_paragraph_takes_paragraph_mark_font():
+    from docx.oxml import parse_xml
+    d = docx.Document()
+    para = d.add_paragraph()
+    ppr = para._p.get_or_add_pPr()
+    ppr.append(parse_xml(
+        '<w:rPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/><w:sz w:val="24"/></w:rPr>'))
+    tailor._set_paragraph_text(para, "New bullet")
+    run = para.runs[0]
+    assert para.text == "New bullet"
+    assert run.font.name == "Garamond" and run.font.size.pt == 12

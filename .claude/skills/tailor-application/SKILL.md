@@ -26,6 +26,29 @@ they appear on the posting.
    keeps returning to. This is the substance you tailor toward — never invent
    experience the user doesn't have to match it.
 
+   **Then check the application form for a cover-letter slot, before any
+   letter work.** `get_posting` returns only the job description, never the
+   form, so open the application form itself:
+   `open_job(<application URL>, new_tab=True, company=...)` (its own tab, so a
+   form already filled in another tab is not overwritten; on Lever the form is
+   at `<url>/apply`), then `get_job_text()` for the visible page text. A slot
+   is any of: a file input labelled "cover", a cover-letter text field, or a
+   "Cover Letter" section the page text shows (Greenhouse's "Enter manually"
+   option counts, even though pasting there is a manual step). Then
+   `close_tab` that tab.
+   - **Slot found** → tailor the resume and draft the letter as below.
+   - **No slot** → **do not draft a cover letter.** Tailor the resume only,
+     and tell the user up front that the form has nowhere to put a letter.
+     Draft one anyway only if the user asks for it after hearing that.
+   - **Can't tell** (pasted text with no application URL, a Workday or other
+     sign-in wall, a form that will not load) → ask the user before drafting
+     the letter instead of assuming one is wanted.
+   Why: on 2026-11-27 (Stedi) and 2026-12-20 (Clera Agent PM) a letter was
+   drafted, reviewed and approved, and then the Ashby form had no place for
+   it. A resume upload into Ashby's "Autofill from resume" widget did not
+   reveal a cover slot on Clera, so the form as first loaded is the answer
+   for Ashby.
+
 2. **Read the base resume.** Call `read_resume_template()`. It returns the base
    `resume.docx` as an indexed paragraph list (`index`, `text`, `style`,
    `is_bullet`). If it errors that no `resume.docx` exists, **stop and tell the
@@ -60,7 +83,8 @@ they appear on the posting.
    paragraph's original text from step 2: the review draft in step 6 needs
    them.
 
-5. **Gather the voice, then draft the cover letter.** Call
+5. **Gather the voice, then draft the cover letter** (only when step 1 found
+   a cover-letter slot, or the user asked for a letter anyway). Call
    `get_cover_letter_examples()` — the user's own past cover letters (primary),
    writing samples (secondary), and **`responses`**: their past first-person
    answers to application questions (product/behavioral/strategy prompts), which
@@ -85,7 +109,9 @@ they appear on the posting.
 6. **Hand both to the user as drafts — never print the letter in chat.** This
    is generative output, always gated; the draft cards are the review surface.
    - `create_draft(kind="cover_letter", company, job_title, url,
-     content={"text": <letter, salutation to sign-off, no letterhead>})`.
+     content={"text": <letter, salutation to sign-off, no letterhead>})`,
+     only when step 5 drafted one. With no cover-letter slot there is only the
+     resume draft, and your one line says the form takes no letter.
    - `create_draft(kind="resume_tailoring", company, job_title, url,
      content={"changes": [{"op": "replace"|"delete", "index": N,
      "before": <original paragraph text>, "after": <new text, "" for a
@@ -145,6 +171,9 @@ they appear on the posting.
 
 ## Rules
 - **On-demand only.** Never run this as part of a normal apply unless asked.
+- **No slot, no letter.** Check the application form for a cover-letter slot
+  (step 1) before drafting a letter; never draft one for a form that cannot
+  take it unless the user asks after being told.
 - **Truthful tailoring.** Reorder, re-emphasize, and trim what's already true;
   never invent roles, dates, metrics, or skills to match a JD.
 - **Match the base resume's voice — don't leave AI tells.** Rewritten bullets must

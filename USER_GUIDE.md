@@ -109,7 +109,12 @@ then run `/regenerate-resume`. It applies your text changes to the base
 `resume.docx` with the formatting kept, exports `resume.pdf`, and installs
 both in your profile root; the previous files are backed up under the
 profile's `data/resume_backups/`. Nothing is installed unless the PDF export
-succeeds. The PDF's text is extracted into `resume.txt` only once, at
+succeeds. A changed paragraph keeps its formatting: only the words that changed are
+rewritten, so a bold "Skills:" label stays bold when you add a skill. To add
+a new bullet, put an empty bullet in that spot in `resume.docx` once (save and
+close Word); the new text takes the font of that empty line (fixed 2026-12-20;
+before, a new bullet fell back to the document default font and an edited
+Skills line went all bold). The PDF's text is extracted into `resume.txt` only once, at
 onboarding, when a profile has a PDF and no `resume.txt` yet; an apply no
 longer re-extracts it (before 2026-11-26 a newer PDF overwrote `resume.txt`).
 No PDF? `resume.txt` gets uploaded as-is.
@@ -1026,11 +1031,14 @@ hand. Workday also **never exposes salary data** anywhere in its API, so every
 Workday row shows "salary not listed", which is the platform, not a missed
 extraction.
 - **Greenhouse cover-letter upload and read-back** was verified live on 2026-11-13 (Stripe and Tailscale forms).
-- **Tailored cover letters are drafted before the form is checked.** `/tailor-application`
-reads only the job description, so it can draft a letter for a form that has nowhere to
-submit one (seen on a Stedi Ashby form, 2026-11-27). The letter is still saved, but the
-apply run cannot send it. Glance at the application form first if you want to skip the letter.
-A fix is planned in `docs/tracker-pending.md`.
+- **No cover-letter slot, no letter (since 2026-12-20).** `/tailor-application` now opens
+the application form before drafting a letter. If the form has no cover-letter upload,
+text field or "Cover Letter" section, it tailors the resume only and tells you; it drafts
+a letter anyway only if you ask after hearing that. `/apply-to-job` and `/apply-batch`
+follow the same rule. (Before this, letters were drafted and approved for Stedi,
+2026-11-27, and Clera, 2026-12-20, whose Ashby forms had nowhere to put them.) The
+batch snapshot does not yet report the slot itself; that code change is still planned in
+`docs/tracker-pending.md`.
 
 ---
 
