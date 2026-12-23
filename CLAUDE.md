@@ -4,11 +4,13 @@ Project-level guidance for Claude Code. See `SESSION_HANDOFF.md` for full archit
 
 ## Task tracking — keep the tracker in sync
 
-Work on this project is tracked in **taskman** (the local REST/graph backbone
-at `C:/Users/siddh/Task Management buildout`), project **`JOB`**. The taskman
-MCP is a local HTTP server reached via this repo's `.mcp.json`
-(`${TASKMAN_URL:-http://localhost:8000}/mcp`, bearer `${TASKMAN_API_KEY}` — the
-token is an environment variable, never committed). This replaced Linear on
+Work on this project is tracked in **taskman** (a REST/graph backbone, source at
+`C:/Users/siddh/Task Management buildout`), project **`JOB`**. The taskman
+MCP is reached via this repo's `.mcp.json`
+(`${TASKMAN_URL:-http://localhost:8000}/mcp`, bearer `${TASKMAN_API_KEY}`) or a
+private `claude mcp add --scope local` registration, which overrides it. The
+board has been hosted since 2026-12-22. Never put its URL or a key in a
+committed file: this repo is public. This replaced Linear on
 2026-09-10; there is no Linear MCP any more.
 
 > **`JOB-*` numbers in this repo are NOT taskman keys.** taskman's `JOB`
@@ -51,8 +53,8 @@ corresponding `c:/Users/siddh/dev-loop/runs/<date>/` artifacts.
 discrete backlog item), not trivial intermediate steps. When in doubt about
 whether a completed change warrants a tracker update, err toward updating it.
 
-If the taskman MCP tools are unavailable in the current session (server not
-running, or `TASKMAN_API_KEY` unset), note that the tracker update is
+If the taskman MCP tools are unavailable in the current session (server
+unreachable, or `TASKMAN_API_KEY` unset), note that the tracker update is
 **pending** rather than silently skipping it.
 
 ## Knowledge base — fold new context material into the curated stores

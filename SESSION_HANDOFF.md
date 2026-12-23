@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-21.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-22.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -431,6 +431,18 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-22 session: taskman is hosted.** The tracker moved off this machine;
+  the `JOB` board was copied with the same keys and history, so the taskman keys
+  (JOB-1..JOB-94) are unchanged. Tracked as taskman JOB-95.
+  - Claude Code reaches it through a private `claude mcp add --scope local`
+    registration, which overrides `.mcp.json`. The URL and key are never
+    committed: this repo is public.
+  - `server/data_api.py`: the Connections check finds the server from
+    `TASKMAN_URL`, else that registration in `~/.claude.json`, else
+    localhost:8000. Remote servers get longer timeouts (2 s connect, 8 s reply).
+  - **Verified:** a real session listed the projects; `connections()` reports
+    taskman connected. Restart the web app to pick this up.
+  - The stories in `docs/tracker-pending.md` can now be filed.
 - **2026-12-21 session: two live applications; Workday widget gaps found.**
   No code changed; profile data only (gitignored).
   - **Blue Rose Research, Data Scientist - Analytics** (Greenhouse): tailored
@@ -1248,7 +1260,7 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
    JOB-82…98 (multi-user M2–M4 backlog). JOB-33 closed 2026-08-10
    (superseded by JOB-81).
 6. ~~Commit the Workday M0 branch~~ — baselined in Phase 0 (2026-10-01) and
-   M1 built 2026-10-03 (see Current state). Still outstanding: taskman API key +
+   M1 built 2026-10-03 (see Current state). Still outstanding: taskman
    ontology setup + dual-write harness test (datastore is file-only).
 7. **2026-10 branch follow-ups** (`integrate/fixes-2026-10`, tip `573123e`):
    - **Open the PR to `main`** (merge is the user's click); restart Claude Code
@@ -1335,14 +1347,13 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
   in Bash: heredoc `git commit -F - <<'EOF'`, NOT PowerShell `@'…'@`.
 - **MCP server staleness:** `src/` edits need a Claude Code restart; verify
   meanwhile via fresh-process direct-import scripts.
-- **taskman tracker (2026-09-10 cut):** the backlog lives in a **separate
-  running service** (`C:/Users/siddh/Task Management buildout`, Postgres +
-  FastAPI on :8000) — it is frequently just not up, and then the taskman MCP
-  tools simply aren't there. Report tracker updates as **pending**, never skip
-  silently. `TASKMAN_API_KEY` comes from the environment (`setx`), so a shell
-  or Claude Code started before the `setx` won't see it — `claude mcp list`
-  shows a missing-variable warning and passes the literal `${VAR}` through
-  rather than failing loudly. **`JOB-*` numbers in this repo are Linear-era
+- **taskman tracker (hosted since 2026-12-22):** the backlog lives in a
+  **separate service** (source: `C:/Users/siddh/Task Management buildout`). If
+  the taskman MCP tools aren't there, run `claude mcp get taskman` in this
+  folder; it should say "Local config" and "Connected". Report tracker updates
+  as **pending** if it is down, never skip silently. Without that registration
+  `.mcp.json` applies, and needs `TASKMAN_URL` and `TASKMAN_API_KEY` in the
+  environment Claude Code starts from. **`JOB-*` numbers in this repo are Linear-era
   citations, not taskman keys** (taskman renumbered from 1) — resolve issues
   by title via `search_nodes`, never by number.
 - **`mcp` SDK is pinned `>=2`** (2026-09-08) — v2 renamed `FastMCP` →

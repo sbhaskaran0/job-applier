@@ -781,18 +781,36 @@ def _claude_cli_available() -> bool:
         return False
 
 
+def _taskman_url() -> str:
+    """The server the agent uses: the environment first, then this repo's
+    private registration (`claude mcp add --scope local`), which Claude Code
+    keeps in ~/.claude.json under the project path."""
+    url = os.environ.get("TASKMAN_URL")
+    if not url:
+        try:
+            projects = json.loads((Path.home() / ".claude.json").read_text(
+                encoding="utf-8")).get("projects", {})
+            url = next((p["mcpServers"]["taskman"]["url"]
+                        for path, p in projects.items()
+                        if Path(path) == Path(config.BASE_DIR)
+                        and "taskman" in (p.get("mcpServers") or {})), None)
+        except (OSError, ValueError, KeyError):
+            pass
+    return (url or "http://localhost:8000").rstrip("/").removesuffix("/mcp")
+
+
 def _taskman_reachable() -> bool:
-    """True when the local taskman server answers /health.
+    """True when the configured taskman server answers /health.
 
     Configured-in-.mcp.json is not the same as usable: taskman is a separate
-    service (Postgres + FastAPI) that is often simply not running. Probe it so
+    service that may be down (local) or still waking up (hosted). Probe it so
     the Connections row can tell those two states apart. Short timeout — this
     runs inside a sync route, i.e. on FastAPI's threadpool.
     """
     import socket
     from urllib.parse import urlparse
 
-    base = (os.environ.get("TASKMAN_URL") or "http://localhost:8000").rstrip("/")
+    base = _taskman_url()
     u = urlparse(base)
     host = u.hostname or "localhost"
     port = u.port or (443 if u.scheme == "https" else 80)
@@ -800,13 +818,17 @@ def _taskman_reachable() -> bool:
     # an HTTP probe alone costs ~1.5s there: `localhost` resolves to both ::1
     # and 127.0.0.1 and the timeout applies per connect attempt. A refused
     # socket answers fast; 0.15s x2 address families caps the wait at ~0.3s.
+    # Remote hosts get longer: a slow DNS or TLS front end is not "down".
+    local = host in ("localhost", "127.0.0.1", "::1")
     try:
-        socket.create_connection((host, port), timeout=0.15).close()
+        socket.create_connection((host, port), timeout=0.15 if local else 2.0).close()
     except OSError:
         return False
     try:
         import httpx
-        return httpx.get(f"{base}/health", timeout=1.0).status_code == 200
+        # A hosted server scales to zero and needs a few seconds to wake.
+        timeout = 1.0 if local else 8.0
+        return httpx.get(f"{base}/health", timeout=timeout).status_code == 200
     except Exception:
         return False
 
@@ -854,9 +876,9 @@ def connections():
         {"id": "taskman", "name": "taskman", "mono": "TM", "required": False,
          "connected": taskman,
          "short": "Optional task tracking",
-         "desc": "Local task graph (project JOB) the agent keeps in sync when "
-                 "it completes dev tasks. Needs the taskman server running "
-                 "locally. Not needed for applying."},
+         "desc": "Task graph (project JOB) the agent keeps in sync when "
+                 "it completes dev tasks. Needs TASKMAN_URL to point at a "
+                 "reachable taskman server. Not needed for applying."},
     ],
         # The Gmail connector's account email isn't discoverable locally (it
         # lives in claude.ai connector state). When a future check can read
