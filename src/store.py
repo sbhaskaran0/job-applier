@@ -20,6 +20,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from . import config
 from .providers import extract, locations
@@ -616,9 +617,16 @@ def location_indeterminate(row: dict, baseline: dict) -> bool:
 
 def _title_reason(title: str, baseline: dict) -> str:
     """The part of passes_baseline that needs only the title; "" = passes."""
-    if not _title_matches(title, baseline.get("acceptable_titles")):
+    return _title_verdict(title or "", tuple(baseline.get("acceptable_titles") or ()),
+                          tuple(baseline.get("excluded_seniority") or ()))
+
+
+# Cached: every list view judges the same ~26,000 titles against the same lists.
+@lru_cache(maxsize=65536)
+def _title_verdict(title: str, wanted: tuple, excluded: tuple) -> str:
+    if not _title_matches(title, wanted):
         return "title"
-    flag = extract.seniority_flag(title, baseline.get("excluded_seniority"))
+    flag = extract.seniority_flag(title, excluded)
     return f"seniority:{flag}" if flag else ""
 
 
@@ -758,11 +766,13 @@ def list_postings_from_store(query: str | None = None, limit: int | None = None,
     try:
         run = last_run(conn)
         rows, hidden_by_reason, active = _screen(conn, baseline, snippet_chars)
-        loc_map: dict[tuple, list] = {}
-        for lr in conn.execute("SELECT ats, slug, job_id, name FROM "
-                               "posting_locations ORDER BY rowid"):
-            loc_map.setdefault((lr["ats"], lr["slug"], lr["job_id"]),
-                               []).append(lr["name"])
+        loc_map: dict[int, list] = {}
+        for lr in conn.execute(
+                "SELECT p.rowid AS row_id, l.name FROM postings p "
+                "JOIN posting_locations l USING (ats, slug, job_id) WHERE p.rowid IN "
+                "(SELECT value FROM json_each(?)) ORDER BY l.rowid",
+                (json.dumps([r["row_id"] for r in rows]),)):
+            loc_map.setdefault(lr["row_id"], []).append(lr["name"])
         applied = _applied_keys(conn)
     finally:
         conn.close()
@@ -785,7 +795,7 @@ def list_postings_from_store(query: str | None = None, limit: int | None = None,
                                           for g in group),
             "locations": list(dict.fromkeys(
                 name for g in group
-                for name in loc_map.get((g["ats"], g["slug"], g["job_id"]), []))),
+                for name in loc_map.get(g["row_id"], []))),
             # the most flexible mode, so filters see every variant
             "work_mode": min(modes, key=_MODE_RANK.__getitem__),
             "remote": any(g["remote"] for g in group),

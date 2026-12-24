@@ -296,7 +296,7 @@ def _push_boards_quietly() -> None:
 def main() -> int:
     summary = run()
     if summary is None:
-        print("sync ok: already up to date")
+        print("sync ok: no new refresh")
     else:
         print(f"sync ok: {summary['pulled']} postings ({summary['texts']} descriptions) | "
               f"{summary['new_count']} new | {summary['removed_count']} removed | "

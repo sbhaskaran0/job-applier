@@ -63,6 +63,7 @@ Tenant is case-SENSITIVE (wrong casing -> HTTP 502); site is case-insensitive.
 import asyncio
 import random
 import re
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -598,6 +599,12 @@ async def _fetch_partitioned(client, tenant: str, shard: str, site: str,
 # empty description, which the ingest reads as "keep what is stored".
 STORED_DETAILS = None
 
+# time.monotonic() after which no further detail pages are started; None = no
+# limit. The hosted refresh writes nothing until every board is read, so an
+# unbounded backlog could run it into the job's time limit and lose the lot.
+# What is left over is deferred, exactly like _MAX_HYDRATE_PER_RUN's remainder.
+HYDRATE_UNTIL = None
+
 
 def _stored_details(slug: str) -> dict:
     """{job_id: {"description", "location", "posted"}} already held for this
@@ -644,6 +651,10 @@ def _backoff(attempt: int) -> float:
     return delay + random.uniform(0, delay / 2)
 
 
+def _out_of_time() -> bool:
+    return HYDRATE_UNTIL is not None and time.monotonic() > HYDRATE_UNTIL
+
+
 class _HydrateState:
     """Per-board hydration bookkeeping plus the circuit breaker.
 
@@ -676,7 +687,7 @@ async def _attempt(client, tenant, shard, site, path, state) -> dict:
         async with _sem(f"workday:{tenant}:{shard}", _TENANT_CONCURRENCY):
             # Checked here, not before queueing: by the time a posting reaches
             # the front of the queue the board may already have given up.
-            if state.tripped:
+            if state.tripped or _out_of_time():
                 raise _Deferred()
             return await fetch_detail(client, tenant, shard, site, path)
 

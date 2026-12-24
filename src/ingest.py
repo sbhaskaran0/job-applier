@@ -12,6 +12,7 @@ and the database picks out what changed; only those rows are written.
 
 import asyncio
 import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from uuid import uuid7
 
@@ -21,6 +22,8 @@ from .store import REMOVAL_GRACE, _enrich
 
 _LOCK_KEY = 0x4A4F42  # "JOB"
 _KEEP_FETCH_LOG = "90 days"
+# Well inside the cloud job's 30-minute limit and its free daily allowance.
+_DETAIL_MINUTES = 12
 _KEEP_REMOVED_TEXT = "30 days"
 
 _STAGE = """
@@ -339,10 +342,11 @@ async def refresh(connect, source: str = "manual") -> dict:
     if not boards:
         raise RuntimeError("no active boards in the database")
     workday.STORED_DETAILS = lambda slug: details.get(slug, {})
+    workday.HYDRATE_UNTIL = time.monotonic() + _DETAIL_MINUTES * 60
     try:
         fetch = await watchlist.fetch_all_with_status(boards)
     finally:
-        workday.STORED_DETAILS = None
+        workday.STORED_DETAILS = workday.HYDRATE_UNTIL = None
     with connect() as conn:
         return ingest(conn, boards, fetch, source)
 

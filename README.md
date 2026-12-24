@@ -138,7 +138,8 @@ applications and answers live in Postgres (Neon), a scheduled cloud job does the
 refresh, and `src/sync.py` keeps `data/postings.db` as the local read copy, so
 screens stay as fast as with local files. EEO answers and passwords are never
 uploaded. Files remain the default. Tables, rules and setup:
-[docs/data-model.md](docs/data-model.md).
+[docs/data-model.md](docs/data-model.md). The cloud job:
+[docs/deploy-gcp.md](docs/deploy-gcp.md).
 
 One card is shown per company + title. It links to the first listing found that
 passes your criteria, and shows the newest posting date among them.

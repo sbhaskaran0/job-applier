@@ -452,6 +452,18 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     behind `JOB_APPLIER_DATASTORE` (default `file`). See `docs/data-model.md`.
     It replaces the 2026-12-15 "personal data stays local" decision for this
     install only.
+  - **Hosting, live:** Neon holds the migrated data (69,931 postings, 128
+    applications, 230 answers; 14 EEO/form-chrome answers stayed local). A Cloud
+    Run job refreshes it daily at 06:00 Pacific (`docs/deploy-gcp.md`). Its first
+    run read all 22 Workday boards, 18 of which answer this laptop with
+    `http_429`, and found 3,060 new postings.
+  - **This checkout is still in file mode.** To cut over: compare three days with
+    `scripts/compare_refreshes.py`, set `JOB_APPLIER_DATASTORE=cloud` in the main
+    checkout's `.env` (with the two connection strings), run `python -m src.sync`,
+    then disable, not delete, the Windows task. Ask the user first.
+  - **Known gap:** a company spelled differently in an application and on its board
+    ("DoorDash", "Doordashusa") is two `companies` rows. The posting link still
+    connects them.
   - **Applies in file mode too:** the feed query screens titles first and never
     loads descriptions; cards link to the first-found passing listing and show
     the newest date; Greenhouse dates use `first_published` (they were the last
