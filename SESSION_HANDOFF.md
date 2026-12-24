@@ -457,6 +457,9 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     Run job refreshes it daily at 06:00 Pacific (`docs/deploy-gcp.md`). Its first
     run read all 22 Workday boards, 18 of which answer this laptop with
     `http_429`, and found 3,060 new postings.
+    A second run 7 minutes later was refused by 7 of them: space runs out.
+    That run removed 1,331 old Workday rows. Both runs read the same full
+    listings, but single jobs could not be checked: this laptop is blocked there.
   - **This checkout is still in file mode.** To cut over: compare three days with
     `scripts/compare_refreshes.py`, set `JOB_APPLIER_DATASTORE=cloud` in the main
     checkout's `.env` (with the two connection strings), run `python -m src.sync`,
