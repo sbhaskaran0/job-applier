@@ -21,6 +21,12 @@ from . import workday
 _UA = "Mozilla/5.0 (compatible; job-applier-watchlist/1.0)"
 _TIMEOUT = httpx.Timeout(20.0)
 
+# Boards fetched at once, Workday excepted. Every board used to be started
+# together on one client, whose pool holds 100 connections: harmless at 104
+# boards, but at 429 the overflow queued past the 20s timeout and up to 260
+# healthy boards a run were logged as failed (PoolTimeout).
+_BOARD_CONCURRENCY = 20
+
 # Default title prefilter for the search corpus: PHRASES (not bare words like
 # "product", which matches sales/eng titles). The MCP tool overrides these with
 # the criteria's acceptable_titles + excluded_seniority.
@@ -192,12 +198,25 @@ async def fetch_all_with_status() -> dict:
 
     async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": _UA},
                                  follow_redirects=True) as client:
+        sem = asyncio.Semaphore(_BOARD_CONCURRENCY)
+
+        async def fetch(fetcher, co):
+            # Workday limits its own requests (see workday._sem), and one large
+            # board can take minutes, so it must not hold a slot here.
+            if fetcher is workday.fetch_workday:
+                return await fetcher(client, co)
+            async with sem:
+                try:
+                    return await fetcher(client, co)
+                except httpx.TimeoutException:
+                    return await fetcher(client, co)  # one retry, then give up
+
         async def one(co):
             fetcher = _FETCHERS.get((co.get("ats") or "").lower())
             if not fetcher:
                 return co["name"], None, f"unknown ats '{co.get('ats')}'"
             try:
-                return co["name"], await fetcher(client, co), None
+                return co["name"], await fetch(fetcher, co), None
             except Exception as e:  # network / 404 / shape change
                 return co["name"], None, f"{type(e).__name__}: {e}"
 

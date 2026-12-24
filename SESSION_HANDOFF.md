@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-22.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-23.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -431,6 +431,19 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-23 session: refresh fixed; hosting on Neon + GCP started.** Tracked
+  as the taskman epic "Host Job Applier's data on Neon and the postings refresh
+  on GCP" (resolve by title).
+  - **Refresh fix:** since the watchlist grew to 429 boards (2026-12-17), runs
+    lost 60-260 healthy boards to `PoolTimeout`: every board was fetched at once
+    on one client with a 100-connection pool. `fetch_all_with_status` now runs 20
+    boards at a time and retries a timeout once. Workday stays outside that cap
+    (it limits its own requests, and one big board can take minutes).
+  - **Verified live:** full refresh in 47 s, 19 failures instead of 228: Cursor
+    (404) and 18 Workday boards (`http_429`, unchanged). It marked 2,097 rows
+    removed, mostly Capital One and Salesforce rows frozen while those boards
+    failed; 28 sampled removals were all gone, 14 active ones all open.
+  - Tests: `tests/test_fetch_concurrency.py` (4 cases, no network).
 - **2026-12-22 session: taskman is hosted.** The tracker moved off this machine;
   the `JOB` board was copied with the same keys and history, so the taskman keys
   (JOB-1..JOB-94) are unchanged. Tracked as taskman JOB-95.

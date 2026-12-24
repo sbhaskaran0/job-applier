@@ -178,7 +178,8 @@ above, extracted **once per posting** at ingest.
 python -m src.refresh
 ```
 
-Each run fetches all boards concurrently (~30–60s), upserts changes, marks
+Each run fetches boards 20 at a time, plus Workday boards in parallel (the
+407 non-Workday boards take about 25 seconds; Workday can add minutes), upserts changes, marks
 removals (**only** for boards that fetched successfully — a board hiccup never
 mass-deletes), and regenerates **`data/digest-latest.md`**:
 

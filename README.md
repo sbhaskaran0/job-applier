@@ -141,7 +141,8 @@ not wake the laptop (missed 9/13, 9/18-22, 9/25-30) and Workday boards page
 unstably, which produced 100-340 false removals per run. Now
 `REMOVAL_GRACE = {"workday": 2}` (a Workday row is removed only after 2
 consecutive complete-fetch misses; live probe: paging is stable within a run and
-`sortBy` is ignored), each run writes `data/refresh-health.json`,
+`sortBy` is ignored), boards are fetched 20 at a time with one retry on a
+timeout (Workday paces itself), each run writes `data/refresh-health.json`,
 `scripts/refresh_guard.py` skips a run if one succeeded under 12h ago and rotates
 `data\refresh.log`, and `scripts/setup_refresh_task.ps1` registers a wake-aware,
 idempotent task. "Allow wake timers" must be enabled in the power plan (it is, on
