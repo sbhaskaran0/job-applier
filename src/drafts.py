@@ -37,6 +37,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from . import config, data, profiles, tailor
 
@@ -164,6 +165,52 @@ def _new_id() -> str:
         did = f"d_{day}_{secrets.token_hex(2)}"
         if not _path(did).exists():
             return did
+
+
+# --------------------------------------------------------------------------- #
+# where a form takes a cover letter
+# --------------------------------------------------------------------------- #
+def _slots_path() -> Path:
+    return profiles.active().data_dir / "cover-slots.json"
+
+
+def _job_ids(url: str) -> set[str]:
+    """The pieces of a posting URL that name the job itself: its board id, in
+    the path or in gh_jid. The same job keeps these across /application pages."""
+    u = urlsplit(url or "")
+    text = u.path + "/" + "/".join(parse_qs(u.query).get("gh_jid", []))
+    return {t for t in data.url_tokens(text)
+            if len(t) >= 5 and any(c.isdigit() for c in t)}
+
+
+def _load_slots() -> dict:
+    try:
+        seen = json.loads(_slots_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return seen if isinstance(seen, dict) else {}
+
+
+def note_cover_slot(urls: list[str], where: str) -> None:
+    """Remember what a form offered. A slot once seen stays seen: later pages
+    of the same application may not show it."""
+    seen = _load_slots()
+    for job in set().union(*map(_job_ids, urls)):
+        if where != "none" or job not in seen:
+            seen.pop(job, None)
+            seen[job] = where
+    path = _slots_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(dict(list(seen.items())[-1000:])), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def known_cover_slot(url: str) -> str | None:
+    """"file", "text", "none", or None when this form was never looked at."""
+    seen = _load_slots()
+    found = {seen[j] for j in _job_ids(url) if j in seen}
+    return next((w for w in ("file", "text", "none") if w in found), None)
 
 
 # --------------------------------------------------------------------------- #

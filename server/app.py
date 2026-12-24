@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src import sync
 
-from . import assist, chat, data_api, drafts_api
+from . import assist, chat, data_api, drafts_api, guard
 
 
 @asynccontextmanager
@@ -36,6 +36,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Added last, so it runs first.
+app.add_middleware(guard.LocalOnly)
 
 app.include_router(data_api.router)
 app.include_router(drafts_api.router)

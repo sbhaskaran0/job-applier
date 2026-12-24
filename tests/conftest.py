@@ -16,6 +16,13 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Several suites put a stub playwright in sys.modules when it is missing. Load
+# the real one first where there is one, so the browser tests can use it.
+try:
+    import playwright.async_api  # noqa: E402,F401
+except ImportError:
+    pass
+
 from src import config as _config  # noqa: E402
 
 # test_profile_aliases.py replaces this at import time; keep the real one.

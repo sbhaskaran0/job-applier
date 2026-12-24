@@ -61,7 +61,9 @@ For each queued URL, call `snapshot_job(url, company=<company>)`. It returns:
 ```json
 {"url": "...", "company": "...", "job_title": "...", "ats": "...",
  "prep_path": "<the active profile's prep dir>/<job-slug>.json", "field_count": 25,
- "required_count": 6, "status": "snapshotted", "park_reason": null,
+ "required_count": 6, "freetext_count": 1, "cover_slot": "file",
+ "file_slots": [{"label": "Cover Letter*", "required": true, "target": "cover", "filled": false}],
+ "status": "snapshotted", "park_reason": null,
  "entry_status": null, "auth_status": null}
 ```
 
@@ -75,6 +77,10 @@ Collect these rows into the Stage-A manifest and carry it into Stage B. Rules:
 - **`recaptcha_warning`** on a row is the Greenhouse invisible-reCAPTCHA v3
   signal — **not** a block; the job is snapshotted normally. No screenshot
   needed: the server already distinguished a real challenge from invisible v3.
+- **`cover_slot`** says where the form takes a cover letter: `"file"`, `"text"`
+  or `"none"`. `"none"` means no letter for that job (`create_draft` refuses
+  one). A required letter slot in `file_slots` must get a letter, or the job
+  parks at Stage D.
 - The prep file stores field **labels verbatim**, including opaque/GUID/bare
   "Yes/No" labels. **Disambiguating those is a Stage-B concern** (the JD is in the
   same file) — `snapshot_job` does not infer them.
@@ -100,7 +106,8 @@ run:
 reading prep files** (reading a prep file pulls its fields + JD back into the main
 context, defeating snapshot). Each snapshot receipt carries `freetext_count`, the
 number of multi-line/free-text fields (textarea / contenteditable / ARIA textbox)
-— i.e. "does this job have an essay that needs the voice corpus":
+— i.e. "does this job have an essay that needs the voice corpus" (a required
+cover-letter file slot counts as one):
 
 1. **`freetext_count == 0` → inline lane (no agent).** Every field is a profile
    fact or a closed choice (lean or demographic-heavy Ashby/Lever/Greenhouse
@@ -442,7 +449,9 @@ For each approved job, in order:
 4. **Resume/cover letter** — call `get_job_artifacts(company, job_title, url)`.
    If `resume_is_tailored` (a `/tailor-application` artifact exists for this
    job), `upload_resume(path=<resume_path>)`; else `upload_resume()` (no index,
-   default resume); check `verified`. Resume FIRST, then when
+   default resume); check `verified`, and compare every `autofill_changes` row
+   that is not `restored` with the sheet (refill it if it differs). Resume
+   FIRST, then when
    `has_cover_letter` call `upload_resume(target="cover", path=<cover_letter_path>)`
    and check `verified` (sequential calls, never parallel; on Greenhouse it is
    confirmed via the slot box, `readback: "container"`; `pending: true` = still
@@ -484,6 +493,9 @@ For each approved job, in order:
    login page → **park** ("needs manual sign-in").
 7. `submit_application(company=..., job_title=...)` — only for jobs whose
    drafts are approved **and** that have Stage C submit consent.
+   `status:"blocked_required"` → nothing was clicked. Fill each item in
+   `missing` that the sheet or `get_job_artifacts` covers and submit once more;
+   if anything is still missing, **park** naming those fields.
    `status:"attempted"` → **park** (do NOT retry the click blindly; note the
    URL for manual follow-up). `attempted` is never
    sent to the Chrome fallback pass automatically: the application may already

@@ -435,6 +435,34 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-23 session, part 2: cutover, and the critical apply-flow fixes.**
+  taskman epic "Apply-flow guardrails (critical)".
+  - **This install now runs on the hosted database.** `.env` has
+    `JOB_APPLIER_DATASTORE=cloud` and the three connection strings. Checked
+    after the switch: 72,992 postings identical in both places, 128 applications
+    and 244 answers with nothing missing or doubled. The originals are beside
+    the live files as `*.before-cloud`. Going back: set `file`.
+  - `.env` is ignored when the program is a test (`clouddb._under_test`), so a
+    test run can never upload to the real database.
+  - **Why a doubled first name read `verified: true`:** `_values_match` accepts
+    containment, and "AnaAna" contains "Ana". A repeated value no longer matches.
+  - **Why the emailed code went into the zip field:** the gate check tagged
+    "Postal/Zip Code" as a code box and never cleared the tag.
+  - **Enter:** every one goes through `_guarded_enter`. This is the likely cause
+    of the early Vercel submit, reproduced on a fixture page, not on Vercel.
+  - **Submit pre-flight:** `blocked_required` has no override on purpose. If it
+    is ever wrong about a widget, fix `_HOLDS_CHOICE_JS`; the user can still
+    click submit by hand.
+  - **Slots:** `file_slots` / `cover_slot` on `open_job`, `read_form`,
+    `snapshot_job`; remembered in the profile's `data/cover-slots.json`.
+  - **Web app:** `server/guard.py` refuses other origins and hosts (S1, S3) and
+    limits the chat agent's tools and files (S2), subagents included. Checked in
+    one real session. No per-launch token: other programs on this machine
+    can still call the API.
+  - Tests: `tests/test_apply_guardrails.py` drives real Chromium (own CI job);
+    9 of its cases fail on the old code. The pre-flight and slot checks were also
+    read against live Greenhouse, Ashby and Lever forms, sending nothing.
+    **Not yet run on a live application.**
 - **2026-12-23 session: refresh fixed; hosting on Neon + GCP started.** Tracked
   as the taskman epic "Host Job Applier's data on Neon and the postings refresh
   on GCP" (resolve by title).
@@ -460,10 +488,8 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     A second run 7 minutes later was refused by 7 of them: space runs out.
     That run removed 1,331 old Workday rows. Both runs read the same full
     listings, but single jobs could not be checked: this laptop is blocked there.
-  - **This checkout is still in file mode.** To cut over: compare three days with
-    `scripts/compare_refreshes.py`, set `JOB_APPLIER_DATASTORE=cloud` in the main
-    checkout's `.env` (with the two connection strings), run `python -m src.sync`,
-    then disable, not delete, the Windows task. Ask the user first.
+  - **Compare runs** with `scripts/compare_refreshes.py`. The user chose to cut
+    over the same day instead of comparing for three (see part 2 above).
   - **Known gap:** a company spelled differently in an application and on its board
     ("DoorDash", "Doordashusa") is two `companies` rows. The posting link still
     connects them.

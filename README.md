@@ -445,7 +445,9 @@ flowchart TD
     FM --> REV
 
     REV -- "field won't commit/verify<br/>after one fix" --> RF["Flag for manual intervention<br/>left set in the open browser"]
-    REV -- "all fields verified,<br/>user explicitly says submit" --> S{"submit_application<br/>verify from page TEXT<br/>(verified result, not assumed)"}
+    REV -- "all fields verified,<br/>user explicitly says submit" --> PF{"submit_application pre-flight:<br/>any required field or<br/>upload slot empty?"}
+    PF -- "yes: blocked_required,<br/>nothing clicked" --> REV
+    PF -- "no" --> S{"click, then<br/>verify from page TEXT<br/>(verified result, not assumed)"}
     S -- "explicit success text" --> SS["submitted"]
     S -- "'flagged as possible spam'" --> SR["rejected_spam<br/>leave form for manual click"]
     S -- "neither (vanished form ≠ success)" --> SA["attempted<br/>screenshot-audit"]
@@ -456,6 +458,8 @@ flowchart TD
 ```
 
 **Verified fills:** `fill_field` and `fill_many` now return `verified: true|false|null` plus `observed_value` to confirm each field actually accepted the input. A proven failure on a pick-from-a-list field returns `status: "uncommitted"` for safe error handling — the Review step has a real machine-readable signal instead of guessing from absence of errors.
+
+**Guardrails in the tools (2026-12-23).** Picking a dropdown option can never submit the form. A resume upload waits for the site's autofill, puts back text it overwrote and lists what it changed. `submit_application` clicks nothing while a required field or upload is empty. `create_draft` refuses a cover letter for a form with nowhere to put one.
 
 - **Profile** (deterministic): ~30 curated facts matched by alias phrases;
   filled verbatim, never re-stored. EEO self-ID values are flagged and only
@@ -488,7 +492,7 @@ flowchart TD
     EX["context/ cover letters + writing samples<br/>(voice corpus; the template file is excluded)"] --> GCE["get_cover_letter_examples"]
     TPL["context/cover_letter_template.md<br/>(searchable, not voice corpus)"] --> AC
     GCE --> AC{"answer-crafter agent (pinned Opus)<br/>drafts: YOUR voice + JD substance<br/>(gated for your approval)"}
-    JD --> SLOT{"cover-letter slot on the form?<br/>open_job (own tab) + get_job_text"}
+    JD --> SLOT{"cover-letter slot on the form?<br/>open_job (own tab): cover_slot"}
     SLOT -- "yes" --> AC
     SLOT -- "no" --> SKIP["no letter drafted<br/>resume only, user told"]
     SLOT -- "can't tell" --> ASK["ask the user first"]

@@ -184,7 +184,8 @@ issue any genuinely independent calls together in a single message.
      `resume_is_tailored` is true, pass the tailored file:
      `upload_resume(path=<resume_path>)`; otherwise call `upload_resume()` with
      no args (default resume.pdf/.docx, else resume.txt). Check `verified` in
-     the result.
+     the result, and correct every `autofill_changes` row that is not `restored`:
+     the site filled it from the resume and it may be wrong.
    - **Cover letter (if tailored):** upload the resume FIRST. Then, when
      `get_job_artifacts` returns `has_cover_letter`, call
      `upload_resume(target="cover", path=<cover_letter_path>)` (no index —
@@ -209,8 +210,9 @@ issue any genuinely independent calls together in a single message.
      error (e.g. "index is not a cover slot") means flag it and do not retry. If no tailored cover letter exists, only fill a cover-letter
      field if the user asks.
    - **No slot, no letter.** Draft a cover letter only for a form that can
-     take one: a file input labelled "cover" or a cover-letter text field in
-     `open_job`'s `fields`, or a "Cover Letter" section in `get_job_text()`.
+     take one: `open_job` returns `cover_slot` `"file"` or `"text"`. On
+     `"none"`, `create_draft` refuses the letter (`force=true` is only for a
+     user who asks for it after hearing the form takes none).
      If the user asks for a letter (or for `/tailor-application`) and the
      form has no slot, say so before drafting anything, and draft only if
      they still want it. Never write an optional letter into an unrelated
@@ -363,6 +365,10 @@ issue any genuinely independent calls together in a single message.
    unsubmitted because of bot detection (`rejected_spam`), you may offer the
    **Chrome fallback lane** (below), but only after the per-company limit check
    it describes. It does not replace the own-browser hand-off.
+   For `"blocked_required"`: nothing was clicked. Fill every item in
+   `missing` (answers first, uploads with `upload_resume`) and submit again; if
+   one needs the user, ask them. Never work around it by clicking the button by
+   `index`: the same check applies.
    For `"attempted"`: first call `detect_verification_gate`
    (see **Email verification-code gate**); otherwise screenshot, look for a
    validation error, hand off to the user if needed, and don't claim success.

@@ -70,7 +70,7 @@ jobs:
       # the bootstrap guard below to trip on.
       - name: Tests
         run: |
-          pip install pyyaml httpx pytest fastapi python-docx
+          pip install pyyaml httpx pytest fastapi python-docx python-multipart
           for t in tests/test_*.py; do echo "--- $t"; python "$t" || exit 1; done
           python -m pytest tests -q -p no:cacheprovider
 
@@ -91,6 +91,21 @@ jobs:
         run: |
           python -c "from src import profiles; p=profiles.active(); print(p.profile_id, p.placeholder); assert p.placeholder"
           test -z "$(git status --porcelain)" || { git status --porcelain; echo '::error::bootstrap dirtied the working tree'; exit 1; }
+
+  # The form-filling guardrails only mean something against a real page.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: pip install pyyaml httpx pytest fastapi python-docx mcp playwright
+      - run: python -m playwright install --with-deps --only-shell chromium
+      - name: Guardrail tests in Chromium
+        run: |
+          python -m pytest tests/test_apply_guardrails.py -q -p no:cacheprovider | tee "$RUNNER_TEMP/out.txt"
+          ! grep -q skipped "$RUNNER_TEMP/out.txt"
 
   frontend:
     runs-on: ubuntu-latest

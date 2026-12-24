@@ -31,15 +31,15 @@ they appear on the posting.
    form, so open the application form itself:
    `open_job(<application URL>, new_tab=True, company=...)` (its own tab, so a
    form already filled in another tab is not overwritten; on Lever the form is
-   at `<url>/apply`), then `get_job_text()` for the visible page text. A slot
-   is any of: a file input labelled "cover", a cover-letter text field, or a
-   "Cover Letter" section the page text shows (Greenhouse's "Enter manually"
-   option counts, even though pasting there is a manual step). Then
-   `close_tab` that tab.
+   at `<url>/apply`), and read `cover_slot` in the result: `"file"` or `"text"`
+   is a slot, `"none"` is not, null means no form was visible. Then `close_tab`
+   that tab. `create_draft` checks the same record and refuses a letter for a
+   form that has no slot or was never opened.
    - **Slot found** → tailor the resume and draft the letter as below.
    - **No slot** → **do not draft a cover letter.** Tailor the resume only,
      and tell the user up front that the form has nowhere to put a letter.
-     Draft one anyway only if the user asks for it after hearing that.
+     Draft one anyway (`create_draft(..., force=true)`) only if the user asks
+     for it after hearing that.
    - **Can't tell** (pasted text with no application URL, a Workday or other
      sign-in wall, a form that will not load) → ask the user before drafting
      the letter instead of assuming one is wanted.
