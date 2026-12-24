@@ -11,11 +11,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src import browser, drafts, mcp_server
+try:
+    import mcp.server.mcpserver as _mcp
+    import playwright.async_api as pw
+    # Other suites leave stand-ins for both when they are not installed.
+    ready = hasattr(pw, "Playwright") and hasattr(_mcp, "__file__")
+except ImportError:
+    ready = False
+if not ready:
+    if __name__ == "__main__":      # CI also runs every suite as a script
+        sys.exit(0)
+    pytest.skip("needs playwright and mcp", allow_module_level=True)
 
-pw = pytest.importorskip("playwright.async_api")
-if not hasattr(pw, "Playwright"):
-    pytest.skip("playwright is a stub here", allow_module_level=True)
+from src import browser, drafts, mcp_server  # noqa: E402
 
 
 @pytest.fixture(scope="module")
