@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS postings (
   work_mode TEXT, posted_at TEXT,
   first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, removed_at TEXT,
   content_hash TEXT, missed_runs INTEGER NOT NULL DEFAULT 0,
+  posting_id TEXT, jd_hash TEXT, is_primary INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (ats, slug, job_id)
 );
 CREATE TABLE IF NOT EXISTS refresh_runs (
@@ -155,6 +156,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE postings ADD COLUMN missed_runs "
                 "INTEGER NOT NULL DEFAULT 0")
         conn.execute("PRAGMA user_version=5")
+        conn.commit()
+    if version < 6:
+        # Schema v6: what the hosted database adds (posting_id, is_primary,
+        # jd_hash: all NULL/0 in file mode, filled by src/sync.py), plus the
+        # two indexes that let list and detail reads avoid the description
+        # pages, which are ~80% of the file.
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(postings)")}
+        for name, kind in (("posting_id", "TEXT"), ("jd_hash", "TEXT"),
+                           ("is_primary", "INTEGER NOT NULL DEFAULT 0")):
+            if name not in cols:
+                conn.execute(f"ALTER TABLE postings ADD COLUMN {name} {kind}")
+        conn.executescript(
+            "CREATE TABLE IF NOT EXISTS sync_state "
+            "(key TEXT PRIMARY KEY, value TEXT);"
+            "CREATE INDEX IF NOT EXISTS postings_active "
+            "ON postings (company, title) WHERE removed_at IS NULL;"
+            "CREATE INDEX IF NOT EXISTS postings_url ON postings (url);")
+        conn.execute("PRAGMA user_version=6")
         conn.commit()
 
 
@@ -595,18 +614,23 @@ def location_indeterminate(row: dict, baseline: dict) -> bool:
     return region in countries
 
 
+def _title_reason(title: str, baseline: dict) -> str:
+    """The part of passes_baseline that needs only the title; "" = passes."""
+    if not _title_matches(title, baseline.get("acceptable_titles")):
+        return "title"
+    flag = extract.seniority_flag(title, baseline.get("excluded_seniority"))
+    return f"seniority:{flag}" if flag else ""
+
+
 def passes_baseline(row: dict, baseline: dict) -> tuple[bool, str]:
     """(passes, reason-if-not). Salary rule: a DISCLOSED range whose TOP end is
     below the floor is dropped; undisclosed passes (flagged elsewhere).
     Seniority is computed here from the row's title and THIS baseline's
     excluded_seniority — never from the stored seniority_flag column, which
     reflects whichever profile's criteria ran the last refresh."""
-    if not _title_matches(row.get("title", ""), baseline.get("acceptable_titles")):
-        return False, "title"
-    flag = extract.seniority_flag(row.get("title", ""),
-                                  baseline.get("excluded_seniority"))
-    if flag:
-        return False, f"seniority:{flag}"
+    why = _title_reason(row.get("title", ""), baseline)
+    if why:
+        return False, why
     why = _location_reason(row, baseline)
     if why:
         return False, why
@@ -619,18 +643,112 @@ def passes_baseline(row: dict, baseline: dict) -> tuple[bool, str]:
 # --------------------------------------------------------------------------- #
 # store-backed corpus query (JOB-30) + yield stats (JOB-31)
 # --------------------------------------------------------------------------- #
-def _applied_keys() -> set:
+def _applied_keys(conn: sqlite3.Connection) -> set:
+    """Role keys already applied to: as logged, plus the current name of the
+    posting each application went through, so a retitled job still counts."""
     from . import data  # local import: data.py pulls in fuzzy-match machinery
-    return {data.role_key(a.get("company", ""), a.get("job_title", ""))
-            for a in config.load_applications()}
+    applications = [a for a in config.load_applications() if isinstance(a, dict)]
+    keys = {data.role_key(a.get("company", ""), a.get("job_title", ""))
+            for a in applications}
+    by_token: dict[str, list] = {}
+    for a in applications:
+        for token in data.url_tokens(a.get("url", "")):
+            by_token.setdefault(token, []).append(a)
+    # The inner query reads only the primary-key index, not the wide rows.
+    for r in conn.execute(
+            "SELECT job_id, slug, company, title FROM postings WHERE rowid IN ("
+            "SELECT p.rowid FROM postings p WHERE p.job_id IN "
+            "(SELECT value FROM json_each(?)))", (json.dumps(list(by_token)),)):
+        if any(data.same_job(a.get("company", ""), a.get("url", ""),
+                             r["company"], r["slug"]) for a in by_token[r["job_id"]]):
+            keys.add(data.role_key(r["company"], r["title"]))
+    return keys
+
+
+# Everything a list view needs. Never the description: reading 33k of them to
+# show ~2,000 cards was most of the old page-load time.
+_LIST_COLUMNS = ("rowid AS row_id, ats, slug, job_id, company, title, location, "
+                 "remote, salary_min, salary_max, salary_source, min_years, url, "
+                 "first_seen, posted_at, work_mode, is_primary")
+
+
+def _screen(conn: sqlite3.Connection, baseline: dict,
+            snippet_chars: int = 0) -> tuple[list[dict], dict[str, int], list]:
+    """Active postings split by the baseline: (passing rows, {reason: hidden
+    count}, [(company, title)] of every active posting).
+
+    Titles are screened first from a small index, because the title rules drop
+    about 90% of rows; only the survivors are loaded in full."""
+    active = conn.execute(
+        "SELECT rowid, company, title FROM postings WHERE removed_at IS NULL "
+        "ORDER BY company, title").fetchall()
+    verdicts: dict[str, str] = {}
+    hidden: dict[str, int] = {}
+    keep = []
+    for rowid, _company, title in active:
+        why = verdicts.get(title)
+        if why is None:
+            why = verdicts[title] = _title_reason(title, baseline)
+        if why:
+            hidden[why] = hidden.get(why, 0) + 1
+        else:
+            keep.append(rowid)
+    snippet = (f", substr(description, 1, {int(snippet_chars) + 1}) AS snippet"
+               if snippet_chars > 0 else "")
+    passing = []
+    for r in conn.execute(
+            f"SELECT {_LIST_COLUMNS}{snippet} FROM postings WHERE rowid IN "
+            "(SELECT value FROM json_each(?)) ORDER BY company, title",
+            (json.dumps(keep),)):
+        row = dict(r)
+        ok, why = passes_baseline(row, baseline)
+        if ok:
+            passing.append(row)
+        else:
+            hidden[why] = hidden.get(why, 0) + 1
+    return passing, hidden, [(r[1], r[2]) for r in active]
+
+
+def _by_role(rows: list[dict]) -> dict[tuple, list[dict]]:
+    """{role key: its listings}, the listing to link to first: the primary
+    posting when it is in `rows`, else the earliest found."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(_role_key(r), []).append(r)
+    for g in groups.values():
+        g.sort(key=lambda r: (not r["is_primary"], r["first_seen"], r["row_id"]))
+    return groups
+
+
+def new_role_count() -> int:
+    """Roles in the feed first seen by the latest run: the `is_new` cards,
+    counted without building the feed."""
+    baseline = config.load_search_criteria().get("baseline", {})
+    conn = connect()
+    try:
+        run = last_run(conn)
+        rows = _screen(conn, baseline)[0] if run else []
+    finally:
+        conn.close()
+    return sum(all(r["first_seen"] == run["run_at"] for r in g)
+               for g in _by_role(rows).values())
+
+
+_MODE_RANK = {"remote": 0, "hybrid": 1, "onsite": 2}
 
 
 def list_postings_from_store(query: str | None = None, limit: int | None = None,
                              max_years: int | None = None,
                              snippet_chars: int = 140) -> dict:
     """Same shape as watchlist.list_postings, served from the store: active
-    postings passing the deterministic baseline, deduped by (company, title),
+    postings passing the deterministic baseline, one card per (company, title),
     plus first_seen / is_new / min_years / salary_source / already_applied.
+
+    A card links to the primary posting if that one passes the baseline, else
+    to the earliest listing that does. Locations are combined from the passing
+    listings only; `posted_at` is the newest of their dates, so a repost counts
+    as recent, and `first_seen` the earliest.
+
     `max_years` (optional) additionally drops rows whose advisory min_years
     exceeds it — off by default because the signal is advisory."""
     from .providers.watchlist import _matches_query, _qtokens, _snippet
@@ -639,71 +757,50 @@ def list_postings_from_store(query: str | None = None, limit: int | None = None,
     conn = connect()
     try:
         run = last_run(conn)
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM postings WHERE removed_at IS NULL "
-            "ORDER BY company, title")]
+        rows, hidden_by_reason, active = _screen(conn, baseline, snippet_chars)
         loc_map: dict[tuple, list] = {}
         for lr in conn.execute("SELECT ats, slug, job_id, name FROM "
                                "posting_locations ORDER BY rowid"):
             loc_map.setdefault((lr["ats"], lr["slug"], lr["job_id"]),
                                []).append(lr["name"])
+        applied = _applied_keys(conn)
     finally:
         conn.close()
 
-    applied = _applied_keys()
-    from . import data as _data
+    passed = len(rows)
+    if max_years:
+        rows = [r for r in rows if (r["min_years"] or 0) <= max_years]
     run_at = run["run_at"] if run else None
-    _MODE_RANK = {"remote": 0, "hybrid": 1, "onsite": 2}
-    by_key: dict[tuple, dict] = {}
     light: list[dict] = []
-    dropped_years = 0
-    failed_baseline = 0
-    hidden_by_reason: dict[str, int] = {}
-    for r in rows:
-        ok, _why = passes_baseline(r, baseline)
-        if not ok:
-            failed_baseline += 1
-            hidden_by_reason[_why] = hidden_by_reason.get(_why, 0) + 1
-            continue
-        if max_years and r.get("min_years") and r["min_years"] > max_years:
-            dropped_years += 1
-            continue
-        locs = loc_map.get((r["ats"], r["slug"], r["job_id"]), [])
-        mode = r.get("work_mode") or ("remote" if r["remote"] else "onsite")
-        key = _role_key(r)
-        prev = by_key.get(key)
-        if prev is not None:
-            # same role posted across cities: union the locations, keep the
-            # most-flexible work mode, so filters see every variant
-            prev["locations"] += [n for n in locs if n not in prev["locations"]]
-            if _MODE_RANK[mode] < _MODE_RANK[prev["work_mode"]]:
-                prev["work_mode"] = mode
-            prev["remote"] = prev["remote"] or bool(r["remote"])
-            # AND, not OR (JOB-138): the role stays flagged only while EVERY
-            # city variant is country-scope-only. One variant naming a real
-            # allowed city tells us where the role is, and the tag would be a
-            # false warning on a role we do know how to place.
-            prev["location_indeterminate"] = (
-                prev["location_indeterminate"]
-                and location_indeterminate(r, baseline))
-            continue
-        entry = {
+    for key, group in _by_role(rows).items():
+        r = group[0]
+        modes = [g["work_mode"] or ("remote" if g["remote"] else "onsite")
+                 for g in group]
+        first_seen = min(g["first_seen"] for g in group)
+        light.append({
             "company": r["company"], "title": r["title"], "location": r["location"],
-            "location_indeterminate": location_indeterminate(r, baseline),
-            "locations": list(locs), "work_mode": mode,
-            "remote": bool(r["remote"]), "salary_min": r["salary_min"],
-            "salary_max": r["salary_max"], "salary_listed": r["salary_min"] is not None,
+            # ALL, not any (JOB-138): one listing naming a real allowed city
+            # tells us where the role is, and the tag would be a false warning.
+            "location_indeterminate": all(location_indeterminate(g, baseline)
+                                          for g in group),
+            "locations": list(dict.fromkeys(
+                name for g in group
+                for name in loc_map.get((g["ats"], g["slug"], g["job_id"]), []))),
+            # the most flexible mode, so filters see every variant
+            "work_mode": min(modes, key=_MODE_RANK.__getitem__),
+            "remote": any(g["remote"] for g in group),
+            "salary_min": r["salary_min"], "salary_max": r["salary_max"],
+            "salary_listed": r["salary_min"] is not None,
             "salary_source": r["salary_source"], "min_years": r["min_years"],
-            "url": r["url"], "first_seen": r["first_seen"],
-            "posted_at": r.get("posted_at"),
-            "is_new": r["first_seen"] == run_at,
+            "url": r["url"], "first_seen": first_seen,
+            "posted_at": max((g["posted_at"] for g in group if g["posted_at"]),
+                             default=None),
+            "is_new": first_seen == run_at,
             # Same function as _applied_keys built the set with — the join
             # condition, stated once on both sides.
-            "already_applied": _data.role_key(r["company"], r["title"]) in applied,
-            "snippet": _snippet(r["description"] or "", snippet_chars),
-        }
-        by_key[key] = entry
-        light.append(entry)
+            "already_applied": key in applied,
+            "snippet": _snippet(r.get("snippet") or "", snippet_chars),
+        })
 
     matched = len(light)
     qtokens = _qtokens(query)
@@ -714,12 +811,12 @@ def list_postings_from_store(query: str | None = None, limit: int | None = None,
     return {
         "postings": light, "source": "store",
         "last_refresh": run_at,
-        "total_scanned": len(rows), "matched": matched, "returned": len(light),
+        "total_scanned": len(active), "matched": matched, "returned": len(light),
         # hidden_by_criteria is the total; hidden_by_reason breaks it down by
         # passes_baseline reason (JOB-123) and sums to it.
-        "hidden_by_criteria": failed_baseline,
+        "hidden_by_criteria": sum(hidden_by_reason.values()),
         "hidden_by_reason": hidden_by_reason,
-        "dropped_over_max_years": dropped_years,
+        "dropped_over_max_years": passed - len(rows),
         "companies_failed": json.loads(run["companies_failed"]) if run else [],
     }
 
@@ -854,19 +951,19 @@ def yield_stats() -> list[dict]:
     conn = connect()
     try:
         dark = dark_boards(conn=conn)
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM postings WHERE removed_at IS NULL")]
+        passing, _hidden, active = _screen(conn, baseline)
     finally:
         conn.close()
     active_keys: dict[str, set] = {}
     title_keys: dict[str, set] = {}
     qualifying_keys: dict[str, set] = {}
-    for r in rows:
-        active_keys.setdefault(r["company"], set()).add(_role_key(r))
-        if _title_matches(r["title"], baseline.get("acceptable_titles")):
-            title_keys.setdefault(r["company"], set()).add(_role_key(r))
-            if passes_baseline(r, baseline)[0]:
-                qualifying_keys.setdefault(r["company"], set()).add(_role_key(r))
+    for company, title in active:
+        key = _role_key({"company": company, "title": title})
+        active_keys.setdefault(company, set()).add(key)
+        if _title_matches(title, baseline.get("acceptable_titles")):
+            title_keys.setdefault(company, set()).add(key)
+    for r in passing:
+        qualifying_keys.setdefault(r["company"], set()).add(_role_key(r))
     stats = [{"company": c, "active": len(active_keys[c]),
               "title_matched": len(title_keys.get(c, ())),
               "qualifying": len(qualifying_keys.get(c, ())),
@@ -961,8 +1058,7 @@ def company_spread() -> dict:
     conn = connect()
     try:
         dark = dark_boards(conn=conn)
-        rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM postings WHERE removed_at IS NULL")]
+        rows = _screen(conn, baseline)[0]
     finally:
         conn.close()
 
@@ -971,7 +1067,7 @@ def company_spread() -> dict:
     # read by humans (and the dark-board tests assert display names).
     roles: dict[tuple, str] = {}
     for r in rows:
-        if r["company"] not in dark and passes_baseline(r, baseline)[0]:
+        if r["company"] not in dark:
             roles.setdefault(_role_key(r), r["company"])
     qualifying: dict[str, int] = {}
     for company in roles.values():

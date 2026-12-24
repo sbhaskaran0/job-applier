@@ -159,6 +159,15 @@ export default function Sidebar({
             <b style={{ color: 'var(--ink)' }}>{agoHours(status?.store_age_hours ?? null)}</b>
             {' '}· {status?.new_qualifying ?? 0} new roles
           </div>
+          {status?.cloud?.error && (
+            <div title={status.cloud.error} style={{
+              fontSize: 12, color: 'var(--amber-text)', marginTop: 4, lineHeight: 1.4,
+            }}>
+              {status.cloud.waiting > 0
+                ? `${status.cloud.waiting} saved here, not uploaded yet`
+                : 'Last upload had a problem'}
+            </div>
+          )}
         </div>
         <div ref={menuRef} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 4 }}>
           {menuOpen && (

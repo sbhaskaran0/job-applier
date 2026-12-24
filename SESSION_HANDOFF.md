@@ -375,16 +375,19 @@ efresh.log` at ~1 MB);
   (gitignored), `base_resume_docx()`. **Storage seam (2026-09-16):** four loaders
   (`load_history`/`save_history`/`load_applications`/`save_applications`) now
   delegate to a `Repository` backend (selected by `JOB_APPLIER_DATASTORE` env var);
-  `FileBackend` (byte-for-byte today, default) + `TaskmanBackend` (dual-write,
-  degrades to file-only on error). See `src/datastore/` below.
-- `src/datastore/` (**new, 2026-09-16**) — storage seam. `Repository` protocol
-  + `FileBackend` (byte-for-byte today's behavior, default). `TaskmanBackend`
-  (dual-write: files remain source-of-truth + backup; taskman has no export or
-  backup path) degrades to file-only on any taskman error — logging a verified
-  submit must never fail. Selected by `JOB_APPLIER_DATASTORE` env var. **Not yet
-  exercised against live taskman** (no API key in this session). Limitation:
-  taskman has no per-user scoping, single-owner by convention. `eeo.yaml`
-  hard carve-out, never moves.
+  `FileBackend` (default) or `CloudBackend`. See `src/datastore/` below.
+- `src/datastore/` — storage seam. `FileBackend` (default) reads and writes the
+  JSON files; `CloudBackend` does the same and uploads after each save.
+  Selected by `JOB_APPLIER_DATASTORE` (`file` | `cloud`, environment or `.env`).
+  The never-used `TaskmanBackend` was deleted 2026-12-23.
+- **Hosted database (2026-12-23, optional): `docs/data-model.md` is the
+  reference.** `src/clouddb.py` (settings, connections), `src/ingest.py`
+  (boards → Postgres; what the cloud job runs), `src/sync.py` (Postgres →
+  `data/postings.db`, watchlist → `boards`), `src/personal.py` (applications and
+  answers → Postgres, `restore`), `cloud/` (migrations, grants, Dockerfile),
+  `scripts/setup_cloud_db.py`, `scripts/migrate_to_neon.py`. Rules to keep:
+  screens read local copies only; `src/ingest.py` must never read a profile;
+  psycopg is imported lazily so file mode works without it.
 - `server/` — Applyer backend: `data_api.py` (REST over src modules; EDITABLE_
   PROFILE_KEYS whitelist; `/api/criteria` GET/PUT = comment-preserving
   `job_criteria.yaml` editor, `/api/posting` = JD detail store-first/live-
@@ -411,8 +414,9 @@ efresh.log` at ~1 MB);
 
 **Submit outcomes** (`applications.json` vocabulary): `submitted` (agent,
 text-verified) · `manual_submission` (agent filled, human clicked) · `attempted`
-(unconfirmed). Only verified submits log; dedupe on (company, role) so retries
-update in place. **Spam rejection → manual submission (design choice):** never
+(unconfirmed). Only verified submits log. A retry updates the role's latest
+record; a submission confirmed on a later day than one already confirmed is a
+second application and gets its own record (2026-12-23). **Spam rejection → manual submission (design choice):** never
 auto-retry against reCAPTCHA v3 scoring — leave the form filled, hand to user,
 verify via success page + confirmation email. Screenshot-audit every "complete"
 application before reporting it.
@@ -444,6 +448,19 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     removed, mostly Capital One and Salesforce rows frozen while those boards
     failed; 28 sampled removals were all gone, 14 active ones all open.
   - Tests: `tests/test_fetch_concurrency.py` (4 cases, no network).
+  - **Hosting, built:** schema, ingest, sync, personal uploads and migration, all
+    behind `JOB_APPLIER_DATASTORE` (default `file`). See `docs/data-model.md`.
+    It replaces the 2026-12-15 "personal data stays local" decision for this
+    install only.
+  - **Applies in file mode too:** the feed query screens titles first and never
+    loads descriptions; cards link to the first-found passing listing and show
+    the newest date; Greenhouse dates use `first_published` (they were the last
+    edit); store schema v6.
+  - **Bugs fixed on the way:** "Why us?" for one company overwrote the answer
+    saved for another (`data._find_answer`); applying to a role again overwrote
+    the first record; "Race/Ethnicity" resolved to the user's **city** at
+    confidence `exact` ("ethni-city"), so EEO answers could be filled wrongly and
+    five were saved in `applications.json`.
 - **2026-12-22 session: taskman is hosted.** The tracker moved off this machine;
   the `JOB` board was copied with the same keys and history, so the taskman keys
   (JOB-1..JOB-94) are unchanged. Tracked as taskman JOB-95.
@@ -1273,8 +1290,7 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
    JOB-82…98 (multi-user M2–M4 backlog). JOB-33 closed 2026-08-10
    (superseded by JOB-81).
 6. ~~Commit the Workday M0 branch~~ — baselined in Phase 0 (2026-10-01) and
-   M1 built 2026-10-03 (see Current state). Still outstanding: taskman
-   ontology setup + dual-write harness test (datastore is file-only).
+   M1 built 2026-10-03 (see Current state).
 7. **2026-10 branch follow-ups** (`integrate/fixes-2026-10`, tip `573123e`):
    - **Open the PR to `main`** (merge is the user's click); restart Claude Code
      and the webapp afterwards.

@@ -592,6 +592,13 @@ async def _fetch_partitioned(client, tenant: str, shard: str, site: str,
     }
 
 
+# Where the fetch-once map comes from: None reads the local store. The hosted
+# refresh (src/ingest.py) sets it, because it has no local store. Its entries
+# carry `has_text` instead of the text itself; the row then goes out with an
+# empty description, which the ingest reads as "keep what is stored".
+STORED_DETAILS = None
+
+
 def _stored_details(slug: str) -> dict:
     """{job_id: {"description", "location", "posted"}} already held for this
     board — the fetch-once map.
@@ -607,11 +614,17 @@ def _stored_details(slug: str) -> dict:
     A store that won't read degrades to an empty map (hydrate everything), never
     to a failed sourcing run.
     """
+    if STORED_DETAILS is not None:
+        return STORED_DETAILS(slug)
     from .. import store        # deferred: see normalize() for why
     try:
         return store.stored_detail_fields("workday", slug) or {}
     except Exception:
         return {}
+
+
+def _has_text(kept: dict | None) -> bool:
+    return bool(kept and (kept.get("description") or kept.get("has_text")))
 
 
 def _retryable(exc: Exception) -> bool:
@@ -769,7 +782,7 @@ async def fetch_workday(client, company: dict) -> list[dict]:
     # Presence of stored text is the "detail already fetched" signal.
     stored = _stored_details(slug)
     need = [item for item in usable
-            if not (stored.get(job_id_for(item)) or {}).get("description")]
+            if not _has_text(stored.get(job_id_for(item)))]
     # Bounded per run so a pathological board can't monopolise a refresh; the
     # remainder is picked up next run, so coverage converges either way.
     to_fetch = need[:_MAX_HYDRATE_PER_RUN]
@@ -792,10 +805,10 @@ async def fetch_workday(client, company: dict) -> list[dict]:
             fetched += 1
         else:
             kept = stored.get(row["job_id"]) or {}
-            if kept.get("description"):
+            if _has_text(kept):
                 # Carry the whole detail-only set forward, not just the text —
                 # see _stored_details for why location and posted matter.
-                row["description"] = kept["description"]
+                row["description"] = kept.get("description") or ""
                 if kept.get("location"):
                     row["location"] = kept["location"]
                     row["remote"] = "remote" in kept["location"].lower()

@@ -173,6 +173,8 @@ export interface Status {
   new_qualifying: number
   watchlist_count: number
   health?: { run_at: string; ok: boolean; error?: string } | null
+  /** Hosted-database uploads; null when this install keeps everything local. */
+  cloud?: { waiting: number; error: string | null } | null
 }
 
 /* Chat */

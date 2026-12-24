@@ -121,7 +121,7 @@ flowchart TD
     subgraph ING["python -m src.refresh — pure Python, no LLM, scheduler-friendly"]
         B["429 watchlist boards (as of 2026-12-17)<br/>public Greenhouse/Lever/Ashby REST APIs<br/>+ 20 Workday boards via the CXS API below"] --> N["normalize<br/>(ats, slug, job_id)"]
         N --> X["extract once per posting:<br/>salary from JD text · min-years (advisory)<br/>· excluded-seniority flag · locations →<br/>canonical tokens + work_mode<br/>(regex + location_aliases.yaml)"]
-        X --> DB[("data/postings.db (schema v5)<br/>first_seen · last_seen · removed_at · missed_runs<br/>(removal only after a COMPLETE successful fetch<br/>missed the row; Workday needs 2 in a row)")]
+        X --> DB[("data/postings.db (schema v6)<br/>first_seen · last_seen · removed_at · missed_runs<br/>(removal only after a COMPLETE successful fetch<br/>missed the row; Workday needs 2 in a row)")]
         DB --> DG["data/digest-latest.md<br/>new baseline-passing roles ·<br/>board health · yield & concentration ·<br/>missed-run gap note (previous run > 30h ago)"]
         DB --> HL["data/refresh-health.json<br/>run_at · ok · companies_ok / failed"]
     end
@@ -132,6 +132,16 @@ flowchart TD
     DB --> Q["list_watchlist_postings<br/>deterministic baseline filter<br/>+ already_applied · is_new<br/>(live-fetch fallback if store > 36h old)"]
     Q --> R["/find-jobs: Claude ranks semantically,<br/>deep-reads finalists, returns apply URLs"]
 ```
+
+**Optional hosted database.** With `JOB_APPLIER_DATASTORE=cloud`, postings,
+applications and answers live in Postgres (Neon), a scheduled cloud job does the
+refresh, and `src/sync.py` keeps `data/postings.db` as the local read copy, so
+screens stay as fast as with local files. EEO answers and passwords are never
+uploaded. Files remain the default. Tables, rules and setup:
+[docs/data-model.md](docs/data-model.md).
+
+One card is shown per company + title. It links to the first listing found that
+passes your criteria, and shows the newest posting date among them.
 
 The store is a cache of public data — delete `data/postings.db` and the next
 refresh rebuilds it. Schedule the refresh daily (Windows Task Scheduler via
@@ -728,7 +738,8 @@ flowchart TD
     PF -->|"clean"| SY["compileall — syntax"]
     SY --> T["tests/test_*.py<br/>(standalone; each exits non-zero on failure)"]
     T --> PT["python -m pytest tests<br/>(runs the fixture-based draft suites,<br/>which the standalone loop only imports)"]
-    PT --> BOOT["profiles-less checkout bootstraps?<br/>(GitHub's checkout has no profiles/&lt;id&gt;/,<br/>same as JOB-131)"]
+    PT --> PG["Postgres suites<br/>(tests/test_*_postgres.py,<br/>against a service container)"]
+    PG --> BOOT["profiles-less checkout bootstraps?<br/>(GitHub's checkout has no profiles/&lt;id&gt;/,<br/>same as JOB-131)"]
     F --> TS["npm ci → npm run build<br/>tsc -b catches duplicate/missing imports"]
     BOOT --> OK(["pass"])
     TS --> OK

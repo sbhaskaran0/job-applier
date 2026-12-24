@@ -175,7 +175,7 @@ def test_migration_v4_to_v5_adds_missed_runs():
     store._migrate(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(postings)")}
     assert "missed_runs" in cols
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
     assert conn.execute("SELECT missed_runs FROM postings").fetchone()[0] == 0
     conn.close()
 

@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 # plus src.config (i.e. pyyaml), so this adds no third dependency to the
 # refresh import path — which matters, because CI's Tests step installs only
 # `pyyaml httpx` and would break on anything heavier.
-from . import config, data, store
+from . import clouddb, config, data, store
 from .providers import watchlist as wl
 
 _GAP_HOURS = 30  # previous refresh older than this -> flag missed scheduled runs
@@ -236,7 +236,26 @@ def _write_health(started: float, summary: dict | None,
     return ok
 
 
+def publish(summary: dict) -> None:
+    """Write the digest and the health file for one finished refresh or sync."""
+    config.DIGEST_PATH.write_text(build_digest(summary), encoding="utf-8")
+    _write_health(time.monotonic(), summary)
+
+
 async def run() -> dict:
+    """Fetch every board from this machine. With the hosted database the
+    result goes there first and comes back through the sync, so a run started
+    here and the scheduled cloud run leave the same state behind."""
+    if clouddb.enabled():
+        from . import ingest, sync
+        await asyncio.to_thread(sync.run)
+        await ingest.refresh(clouddb.connect)
+        summary = await asyncio.to_thread(sync.run)
+        if summary is None:     # another process synced this run first
+            last = store.last_run()
+            summary = {**last, "new_rows": [], "prev_gap_hours": None,
+                       "companies_failed": json.loads(last["companies_failed"])}
+        return summary
     fetch = await wl.fetch_all_with_status()
     summary = store.refresh_from_fetch(fetch)
     config.DIGEST_PATH.write_text(build_digest(summary), encoding="utf-8")

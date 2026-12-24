@@ -25,6 +25,10 @@ the remaining options are in `docs/sourcing-research-2026-12.md`, section
   patch is applied.
 - `request-log.jsonl`: every measurement request, with status and headers.
 
+**Renumber first:** the store reached schema v6 with other columns on
+2026-12-23, so this patch's migration must become v7, and `git apply` will no
+longer succeed on `src/store.py` unchanged.
+
 **To apply:** `git apply docs/parked/workday-slow-lane/workday-slow-lane.patch`,
 then copy the test file into `tests/`. `git apply --check` passed on
 2026-12-15; with the patch applied all 34 test suites passed.

@@ -228,6 +228,28 @@ but shows which tokens are too generic to widen on). Grouped by company and by
 matched token/phrase, each capped at 8 example titles with the remainder
 stated explicitly.
 
+**Cards and dates.** The feed shows one card per company + title. The card links
+to the first listing found that passes your criteria, lists the locations of all
+the ones that pass, and shows the newest of their posting dates, so a repost
+counts as recent. Greenhouse dates are when the job was first published, not
+when it was last edited.
+
+**Hosted database (optional).** With `JOB_APPLIER_DATASTORE=cloud` in `.env`:
+
+- The refresh can run in the cloud every day, whether or not this machine is on.
+  Your copy catches up when the web app starts and before `/find-jobs`, at most
+  every 30 minutes. `python -m src.sync` does it on demand.
+- **Refresh** in the web app, or `python -m src.refresh`, still reads the boards
+  from this machine; the result goes to the database first.
+- Applications and answers are saved here first, then uploaded. If an upload
+  fails, the sidebar shows how many are waiting, and the next save or sync
+  retries. `python -m src.personal` uploads now.
+- EEO answers and passwords are never uploaded.
+- `python -m src.personal restore` rebuilds `applications.json` and
+  `history.json` from the database, keeping the current files beside them.
+
+Setup is in `docs/data-model.md`.
+
 **Schedule it daily** so the digest is waiting for you:
 
 - **Windows** (already registered on this machine as *"JobApplier Watchlist
