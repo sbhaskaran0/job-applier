@@ -665,7 +665,9 @@ The Postings page **groups roles by employer** by default (one collapsible
 header per employer with its role, new, applied and selected counts, a "Select
 all" for that employer, and employers sortable A–Z, by most roles, or by newest
 posting; an "All roles" switch brings back the flat list, and the choice is
-remembered per browser). It filters roles by title, **employer**, location
+remembered per browser). The server builds the list once and reuses it until the
+store, your criteria or the application log changes; the filters then run in the
+browser, with no request per change. It filters roles by title, **employer**, location
 (normalized tokens — "SF"
 and "San Francisco, CA" match together), YoE/salary ranges, and posted date;
 an employer whose board has failed 3+ refreshes in a row carries an amber

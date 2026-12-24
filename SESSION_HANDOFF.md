@@ -625,6 +625,20 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
     tag, fed by `companies_failed[].consecutive` from `/api/postings`
     (`App.tsx` `failingBoards`). Checked in a headless browser against the
     live store.
+  - **Postings page load (2026-12-23):** the page used to request everything
+    twice, and `/api/postings`, `/api/status` and `/api/watchlist` each
+    re-screened every active posting, so side by side they took 10-16 s.
+    `server/data_api.py` `_cached` now builds the feed once, one request at a
+    time, and reuses it until the store, criteria or application log changes
+    (file times and sizes); `server/app.py` `_prepare` builds it at start and
+    again after the sync. `App.tsx` loads once per profile and asks for status
+    and watchlist after the list. Cards show in 1.4-2.0 s; `postingsState`
+    drives the loading and failed messages. The on-screen filters stay in the
+    browser on purpose: a query per change was slower. Tests:
+    `tests/test_feed_cache.py`.
+  - The Windows task "JobApplier Watchlist Refresh" is disabled, not deleted
+    (2026-12-23): the cloud job is the only scheduled refresh. The web app's
+    Refresh button still reads the boards from this machine.
   - **Open: Workday boards dark since 2026-11-16; slow lane ruled out.** 15
     of 20 fail every run with `http_429`, a Cloudflare managed challenge.
     Measured politely (10 s spacing, long quiet periods) the Cloudflare hosts
