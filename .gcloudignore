@@ -1,0 +1,10 @@
+# What `gcloud builds submit` uploads. Everything is excluded first, so a new
+# personal file can never be sent by being forgotten here.
+/*
+!/src/
+!/cloud/
+!/location_aliases.yaml
+__pycache__/
+*.pyc
+.env
+.env.*

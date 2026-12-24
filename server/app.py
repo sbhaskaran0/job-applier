@@ -4,6 +4,8 @@ Dev:  uvicorn server.app:app --port 8765 --reload   (+ `npm run dev` in frontend
 Prod: npm run build in frontend/, then just this server — it serves frontend/dist.
 """
 
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket
@@ -11,9 +13,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from src import sync
+
 from . import assist, chat, data_api, drafts_api
 
-app = FastAPI(title="Applyer — Job Applier web wrapper")
+
+@asynccontextmanager
+async def _lifespan(_app):
+    # In the background: the pages open on the local copy straight away. Does
+    # nothing unless this checkout uses the hosted database.
+    threading.Thread(target=sync.refresh_if_stale, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Applyer — Job Applier web wrapper", lifespan=_lifespan)
 
 # The Vite dev server (5173) proxies /api and /ws here, but allow direct
 # cross-origin calls too so either wiring works during development.

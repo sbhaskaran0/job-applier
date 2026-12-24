@@ -918,6 +918,18 @@ def test_the_circuit_breaker_trips_and_defers_the_rest():
     assert len(rows) == 20 and all(r["description"] == "" for r in rows)
 
 
+def test_no_detail_is_fetched_after_the_deadline():
+    client = _FlakyClient([_page(5, 0)])
+    client.total = 5
+    client.detail = DETAIL
+    with _tuning(HYDRATE_UNTIL=0.0):
+        rows = _fetch(client)
+    notes = workday.LAST_RUN_NOTES[COMPANY["slug"]]
+    assert client.gets == [] and len(rows) == 5, client.gets
+    assert notes["hydrate_deferred"] == 5, notes
+    assert notes["hydrate_failed"] == 0, notes
+
+
 def test_a_success_resets_the_breakers_run_of_failures():
     # 2 fails, a success, 2 more fails: never 3 consecutive, so no trip.
     client = _FlakyClient([_page(5, 0)],

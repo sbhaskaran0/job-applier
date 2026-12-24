@@ -12,6 +12,11 @@ Windows laptop, and the recommended way around each item.
 | Model access | Each user's own Anthropic API key |
 | Data | Personal data stays on the user's laptop; one shared postings feed that we publish |
 
+> **Changed 2026-12-23 for the developer's own install:** its applications and
+> answers are now also stored in a private hosted database
+> ([data-model.md](data-model.md)). That is opt-in. For anyone else installing
+> Applyer the decision above stands, and local files remain the default.
+
 These replace two earlier product decisions in `docs/backlog-multiuser.md`:
 "each user's own Claude subscription" and "GCP data plane".
 

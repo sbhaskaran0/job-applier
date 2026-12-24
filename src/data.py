@@ -5,6 +5,7 @@ it matched; Claude decides whether a match is good enough to use.
 """
 
 import re
+import uuid
 from datetime import date
 from difflib import SequenceMatcher
 
@@ -92,6 +93,9 @@ ALIAS_EXCLUDE: dict[str, list[str]] = {
 # States only)?" must still resolve to `state`.
 ALIAS_MASK: dict[str, list[str]] = {
     "state": ["united states"],
+    # "Race/Ethnicity" used to resolve to the user's city, at "exact".
+    "city": ["ethnicity", "capacity", "velocity"],
+    "race_ethnicity": ["embrace", "trace"],
 }
 
 # Labels that ARE a key's metadata field, not the field itself: matched
@@ -210,6 +214,35 @@ def role_key(company: str, title: str) -> tuple:
             " ".join(_normalize(title).split()))
 
 
+def new_id() -> str:
+    """A permanent record id: time-ordered where Python has uuid7 (3.14+)."""
+    return str(getattr(uuid, "uuid7", uuid.uuid4)())
+
+
+def with_ids(records: list) -> list:
+    """Give every record that lacks one an id, in place."""
+    for r in records:
+        if isinstance(r, dict) and not r.get("id"):
+            r["id"] = new_id()
+    return records
+
+
+def url_tokens(url: str) -> set[str]:
+    """Every piece of a posting URL that could be the board's own job id."""
+    parts = set(re.split(r"[^A-Za-z0-9-]+", url or ""))
+    parts |= set(re.split(r"[/?&=#_]+", url or ""))
+    # Workday repeats a posting as R246330-1; its id is R246330
+    parts |= {re.sub(r"-\d+$", "", p) for p in parts}
+    return {p for p in parts if len(p) >= 4}
+
+
+def same_job(company: str, url: str, board_company: str, slug: str) -> bool:
+    """Guards a job-id match: short numeric ids can repeat across boards, so
+    the board must also be this company's, by name or by its slug in the URL."""
+    return (role_key(company, "")[0] == role_key(board_company, "")[0]
+            or (slug or "").split(":")[0].lower() in (url or "").lower())
+
+
 # Profile keys holding STRUCTURED lists (the My Experience repeating sections).
 # They are filled only by fill_repeating_section, never as a scalar answer.
 PROFILE_SECTIONS = ("experience", "education")
@@ -255,15 +288,16 @@ def _unwrap_profile_value(raw):
     return (raw or None), False
 
 
-def get_profile_field(question_or_key: str) -> dict:
+def get_profile_field(question_or_key: str, profile: dict | None = None) -> dict:
     """Resolve a form label (or a raw key) to an exact profile value.
 
     Returns {"matched_key", "value", "confidence", "eeo"}. `value` is None when
     no field maps to the question. `confidence` is "exact" when a value is
     found. `eeo` is True for voluntary self-identification values — fill them
     only into voluntary self-ID sections, and never store them in history.
+    Pass `profile` when asking about many questions, to read the file once.
     """
-    profile = config.load_user_profile()
+    profile = config.load_user_profile() if profile is None else profile
     norm = _normalize(question_or_key)
 
     # 0) structured blocks (experience/education lists, gpa policy) are not
@@ -330,14 +364,18 @@ def _history_row(entry: dict, question: str) -> dict:
     return row
 
 
-def search_history(question: str, top_k: int = 5) -> list[dict]:
+def search_history(question: str, top_k: int = 5, company: str = "") -> list[dict]:
     """Return the closest past {question, answer} pairs, ranked by similarity.
+    One question can hold an answer per company; with `company`, that company's
+    row wins a tie, so the others cannot push it out of the top results.
     Rows carry the entry's reuse metadata (scope/company/date); an entry with
     no recorded scope is treated as "conditional" so it never auto-fills."""
     history = config.load_history()
     scored = [_history_row(e, question) for e in history
               if isinstance(e, dict) and not is_noise_entry(e)]
-    scored.sort(key=lambda x: x["score"], reverse=True)
+    here = role_key(company, "")[0]
+    scored.sort(key=lambda x: (x["score"], bool(here) and
+                               role_key(x["company"], "")[0] == here), reverse=True)
     return scored[:top_k]
 
 
@@ -381,11 +419,38 @@ def _sanitize_answer(answer: str) -> str:
     return answer.rstrip()
 
 
+def _find_answer(history: list, question: str, scope: str, company: str,
+                 captured: bool) -> dict | None:
+    """The entry a new answer replaces, or None to add one.
+
+    Company-scoped answers belong to one company; everything else is shared.
+    So "Why us?" for company B never replaces company A's, and an essay for one
+    company never replaces the shared answer. Two cases cross that line, both
+    for the same company (or both blank): an explicit save may reclassify an
+    entry, and a captured answer updates what the user saved for that company."""
+    key, here = _normalize(question), role_key(company, "")[0]
+    same_question = [e for e in history if isinstance(e, dict)
+                     and _normalize(e.get("question", "")) == key]
+
+    def of_company(e):
+        return role_key(e.get("company", ""), "")[0] == here
+
+    own = [e for e in same_question if e.get("scope") == "company" and of_company(e)]
+    shared = [e for e in same_question if e.get("scope") != "company"]
+    if scope == "company":
+        found = own or ([] if captured else [e for e in shared if of_company(e)])
+    else:
+        found = (own if captured and here else []) or shared or \
+            ([] if captured else own)
+    return found[0] if found else None
+
+
 def _upsert_answer(history: list, question: str, answer: str, scope: str,
                    company: str, keep_existing_scope: bool) -> str:
     """Insert or update one entry, matching on the *normalized* question so
-    label decoration ("Country*" vs "Country") can't fork duplicates. The raw
-    label is kept (refreshed on update) for display and similarity scoring.
+    label decoration ("Country*" vs "Country") can't fork duplicates, and on
+    the company for company-scoped answers (see _find_answer). The raw label is
+    kept (refreshed on update) for display and similarity scoring.
 
     On update, when both the outgoing and incoming answers are short
     (<= SHORT_ANSWER_CHARS) and differ after normalization, the outgoing
@@ -400,36 +465,37 @@ def _upsert_answer(history: list, question: str, answer: str, scope: str,
     if scope not in VALID_SCOPES:
         scope = "conditional"
     answer = _sanitize_answer(answer)
-    key = _normalize(question)
     today = date.today().isoformat()
-    for entry in history:
-        if _normalize(entry.get("question", "")) == key:
-            old_answer = entry.get("answer", "")
-            if (old_answer and len(old_answer) <= SHORT_ANSWER_CHARS
-                    and len(answer) <= SHORT_ANSWER_CHARS
-                    and _normalize(old_answer) != _normalize(answer)):
-                seen = {_normalize(answer)}
-                alternates = []
-                for cand in [old_answer] + list(entry.get("alternates") or []):
-                    ck = _normalize(cand)
-                    if ck in seen:
-                        continue
-                    seen.add(ck)
-                    alternates.append(cand)
-                    if len(alternates) == 5:
-                        break
-                entry["alternates"] = alternates
-            entry["question"] = question
-            entry["answer"] = answer
-            if not keep_existing_scope or not entry.get("scope"):
-                entry["scope"] = scope
-            if company or not keep_existing_scope:
-                entry["company"] = company
-            entry["date"] = today
-            return "updated"
-    history.append({"question": question, "answer": answer, "scope": scope,
-                    "company": company, "date": today})
-    return "added"
+    entry = _find_answer(history, question, scope, company, keep_existing_scope)
+    if keep_existing_scope and scope != "company":
+        company = ""        # a captured shared fact is not tied to this company
+    if entry is None:
+        history.append({"question": question, "answer": answer, "scope": scope,
+                        "company": company, "date": today})
+        return "added"
+    old_answer = entry.get("answer", "")
+    if (old_answer and len(old_answer) <= SHORT_ANSWER_CHARS
+            and len(answer) <= SHORT_ANSWER_CHARS
+            and _normalize(old_answer) != _normalize(answer)):
+        seen = {_normalize(answer)}
+        alternates = []
+        for cand in [old_answer] + list(entry.get("alternates") or []):
+            ck = _normalize(cand)
+            if ck in seen:
+                continue
+            seen.add(ck)
+            alternates.append(cand)
+            if len(alternates) == 5:
+                break
+        entry["alternates"] = alternates
+    entry["question"] = question
+    entry["answer"] = answer
+    if not keep_existing_scope or not entry.get("scope"):
+        entry["scope"] = scope
+    if company or not keep_existing_scope:
+        entry["company"] = company
+    entry["date"] = today
+    return "updated"
 
 
 def save_answer(question: str, answer: str, scope: str = "evergreen",
@@ -521,8 +587,7 @@ def capture_submission(fields: list[dict], company: str = "",
         if pf.get("value"):
             continue  # profile is the canonical source for this field
         scope = _classify_scope(label, value, kind, company)
-        status = _upsert_answer(history, label, value, scope, company
-                                if scope == "company" else "",
+        status = _upsert_answer(history, label, value, scope, company,
                                 keep_existing_scope=True)
         if status == "added":
             added += 1
@@ -568,36 +633,50 @@ def _application_key(company: str, job_title: str, url: str) -> tuple:
     return (c, t, _normalize_url(url))
 
 
+def _latest_application(applications: list, key: tuple) -> dict | None:
+    """The newest record of one role. Applying again later adds a record, so a
+    role can have several."""
+    found = [a for a in applications if isinstance(a, dict) and _application_key(
+        a.get("company", ""), a.get("job_title", ""), a.get("url", "")) == key]
+    return max(found, key=lambda a: str(a.get("date") or ""), default=None)
+
+
 def log_application_record(company: str = "", job_title: str = "", url: str = "",
                            status: str = "submitted",
                            fields: list | None = None) -> dict:
-    """Append (or update) one application record in applications.json, deduped on
-    (company, job_title, url). This is the application-only log path used when a
+    """Append (or update) one application record in applications.json. A retry
+    updates the role's latest record; a submission confirmed on a later day than
+    one already confirmed is a second application and gets its own record, so
+    the first keeps its date, answers and outcome.
+
+    This is the application-only log path used when a
     submit completes OUTSIDE a single submit_application call — e.g. after an
     email-verification code gate, or to back-fill a confirmed-but-unlogged
     submission. `capture_submission` routes through here on a confirmed submit,
     so a later explicit log of the same job updates in place instead of
     duplicating."""
     applications = config.load_applications()
-    key = _application_key(company, job_title, url)
-    for a in applications:
-        if _application_key(a.get("company", ""), a.get("job_title", ""),
-                            a.get("url", "")) == key:
-            # Mutate the matched record in place; never rebuild it as a fresh
-            # dict. The submit vocabulary (`status`) and the reply vocabulary
-            # (`outcome`/`outcome_date`, JOB-107) are orthogonal and are written
-            # by different actors: an apply run re-logging an already-tracked
-            # job knows nothing about the outcome a human recorded later. A
-            # dict-replacement here would silently erase that reply — and with
-            # it the response-rate numerator — every time a retry re-logged.
-            a["status"] = status
-            a["date"] = date.today().isoformat()
-            if fields:
-                a["fields"] = fields
-            config.save_applications(applications)
-            return {"status": "updated", "applications_count": len(applications)}
-    applications.append({"company": company, "job_title": job_title, "url": url,
-                         "date": date.today().isoformat(), "status": status,
+    today = date.today().isoformat()
+    a = _latest_application(applications, _application_key(company, job_title, url))
+    again = (a is not None and status in SUBMITTED_STATUSES
+             and a.get("status") in SUBMITTED_STATUSES
+             and str(a.get("date") or "") < today)
+    if a is not None and not again:
+        # Mutate the matched record in place; never rebuild it as a fresh
+        # dict. The submit vocabulary (`status`) and the reply vocabulary
+        # (`outcome`/`outcome_date`, JOB-107) are orthogonal and are written
+        # by different actors: an apply run re-logging an already-tracked
+        # job knows nothing about the outcome a human recorded later. A
+        # dict-replacement here would silently erase that reply — and with
+        # it the response-rate numerator — every time a retry re-logged.
+        a["status"] = status
+        a["date"] = today
+        if fields:
+            a["fields"] = fields
+        config.save_applications(applications)
+        return {"status": "updated", "applications_count": len(applications)}
+    applications.append({"id": new_id(), "company": company, "job_title": job_title,
+                         "url": url, "date": today, "status": status,
                          "fields": fields or []})
     config.save_applications(applications)
     return {"status": "added", "applications_count": len(applications)}
@@ -626,12 +705,15 @@ SUBMITTED_STATUSES = ("submitted", "manual_submission")
 
 
 def set_application_outcome(company: str = "", job_title: str = "", url: str = "",
-                            outcome: str = "none", outcome_date: str = "") -> dict:
+                            outcome: str = "none", outcome_date: str = "",
+                            application_id: str = "") -> dict:
     """Record the company's response on one application record (JOB-107).
 
     The target is resolved with `_application_key` — the SAME dedupe identity
     the apply path logs under — so an outcome set from the UI lands on the very
-    record a later re-log will update, and the two can never drift apart.
+    record a later re-log will update, and the two can never drift apart. When a
+    role was applied to more than once, that is the latest record;
+    `application_id` picks an exact one.
 
     `outcome_date` defaults to today for any real outcome; setting the outcome
     back to "none" blanks it, because a date with no outcome is a lie about when
@@ -643,19 +725,20 @@ def set_application_outcome(company: str = "", job_title: str = "", url: str = "
                 "reason": f"outcome must be one of {list(APPLICATION_OUTCOMES)}",
                 "outcome": outcome}
     applications = config.load_applications()
-    key = _application_key(company, job_title, url)
-    for a in applications:
-        if not isinstance(a, dict):
-            continue
-        if _application_key(a.get("company", ""), a.get("job_title", ""),
-                            a.get("url", "")) == key:
-            a["outcome"] = outcome
-            a["outcome_date"] = ("" if outcome == "none"
-                                 else (outcome_date or "").strip()
-                                 or date.today().isoformat())
-            config.save_applications(applications)
-            return {"status": "updated", "application": dict(a),
-                    "applications_count": len(applications)}
+    if application_id:
+        a = next((a for a in applications if isinstance(a, dict)
+                  and a.get("id") == application_id), None)
+    else:
+        a = _latest_application(applications,
+                                _application_key(company, job_title, url))
+    if a is not None:
+        a["outcome"] = outcome
+        a["outcome_date"] = ("" if outcome == "none"
+                             else (outcome_date or "").strip()
+                             or date.today().isoformat())
+        config.save_applications(applications)
+        return {"status": "updated", "application": dict(a),
+                "applications_count": len(applications)}
     return {"status": "not_found", "company": company, "job_title": job_title,
             "applications_count": len(applications)}
 

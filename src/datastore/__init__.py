@@ -1,29 +1,27 @@
 """Storage seam for per-user domain data (answer history + application log).
 
-Phase T1 is the seam only: `FileBackend` is byte-for-byte today's behavior,
-and files stay the default. `src/config.py`'s four public loaders
+`src/config.py`'s four public loaders
 (`load_history`, `save_history`, `load_applications`, `save_applications`)
 delegate to `get_backend()` here; their signatures and behavior don't change.
 
-Backend selection is config-driven via the `JOB_APPLIER_DATASTORE` env var:
+Backend selection is config-driven via `JOB_APPLIER_DATASTORE` (environment,
+else .env):
   - "file" (default, and the fallback for anything unset or unrecognized —
     a typo must not take the MCP server down)
-  - "taskman", once a `TaskmanBackend` exists and is registered in
-    `_BACKENDS` below (a later wave; no change to src/config.py needed then)
+  - "cloud": the same files, uploaded to the hosted database after each save
 
 Selection is resolved lazily (never at import time) and memoized per process
 via `get_backend()`; `reset_backend()` drops the memo for tests.
 """
 
-import os
-
+from .. import clouddb
 from .protocol import Repository
+from .cloud_backend import CloudBackend
 from .file_backend import FileBackend
-from .taskman_backend import TaskmanBackend
 
 _BACKENDS = {
     "file": FileBackend,
-    "taskman": TaskmanBackend,
+    "cloud": CloudBackend,
 }
 
 _backend: Repository | None = None
@@ -34,7 +32,7 @@ def get_backend() -> Repository:
     memoized for the life of the process (see `reset_backend`)."""
     global _backend
     if _backend is None:
-        name = os.environ.get("JOB_APPLIER_DATASTORE", "file").strip().lower()
+        name = clouddb.setting("JOB_APPLIER_DATASTORE", "file").lower()
         _backend = _BACKENDS.get(name, FileBackend)()
     return _backend
 

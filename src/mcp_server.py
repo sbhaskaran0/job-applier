@@ -5,6 +5,7 @@ Claude Code calls. Claude Code is the agentic loop; these tools are the hands
 and the memory. Run via:  python -m src.mcp_server   (stdio transport).
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -746,7 +747,7 @@ def resolve_fields(fields: list[dict], company: str = "") -> list:
                 row["eeo"] = True  # voluntary self-ID: fill only in self-ID sections
             out.append(row)
             continue
-        hist = data.search_history(label, top_k=3)
+        hist = data.search_history(label, top_k=3, company=company)
         strong = [h for h in hist if h["score"] >= 0.7]
         reusable = [h for h in strong
                     if h.get("scope") == "evergreen"
@@ -1014,6 +1015,8 @@ async def list_watchlist_postings(query: str = "", limit: int = 0,
     Pass `query` (natural-language keywords) to narrow, `limit` (e.g. 40) to cap
     the payload for inline ranking, and optionally `max_years` to also drop rows
     whose advisory min_years exceeds it. Deep-read finalists with get_postings."""
+    from . import sync
+    await asyncio.to_thread(sync.refresh_if_stale)
     if (store.store_age_hours() or 1e9) <= _STORE_MAX_AGE_HOURS:
         return store.list_postings_from_store(query=query or None,
                                               limit=limit or None,
@@ -1061,7 +1064,11 @@ def add_company(url: str, name: str = "") -> dict:
     (https://acme.wd5.myworkdayjobs.com/External), not the bare tenant host --
     the site cannot be resolved without a network call this tool does not make.
     `python scripts/workday_bootstrap.py <company name>` finds it for you."""
-    return wl.add_company(url, name or None)
+    result = wl.add_company(url, name or None)
+    if result["status"] == "added":
+        from . import sync
+        sync.push_boards_soon()
+    return result
 
 
 # --------------------------------------------------------------------------- #

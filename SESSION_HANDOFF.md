@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-22.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-23.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -375,16 +375,19 @@ efresh.log` at ~1 MB);
   (gitignored), `base_resume_docx()`. **Storage seam (2026-09-16):** four loaders
   (`load_history`/`save_history`/`load_applications`/`save_applications`) now
   delegate to a `Repository` backend (selected by `JOB_APPLIER_DATASTORE` env var);
-  `FileBackend` (byte-for-byte today, default) + `TaskmanBackend` (dual-write,
-  degrades to file-only on error). See `src/datastore/` below.
-- `src/datastore/` (**new, 2026-09-16**) — storage seam. `Repository` protocol
-  + `FileBackend` (byte-for-byte today's behavior, default). `TaskmanBackend`
-  (dual-write: files remain source-of-truth + backup; taskman has no export or
-  backup path) degrades to file-only on any taskman error — logging a verified
-  submit must never fail. Selected by `JOB_APPLIER_DATASTORE` env var. **Not yet
-  exercised against live taskman** (no API key in this session). Limitation:
-  taskman has no per-user scoping, single-owner by convention. `eeo.yaml`
-  hard carve-out, never moves.
+  `FileBackend` (default) or `CloudBackend`. See `src/datastore/` below.
+- `src/datastore/` — storage seam. `FileBackend` (default) reads and writes the
+  JSON files; `CloudBackend` does the same and uploads after each save.
+  Selected by `JOB_APPLIER_DATASTORE` (`file` | `cloud`, environment or `.env`).
+  The never-used `TaskmanBackend` was deleted 2026-12-23.
+- **Hosted database (2026-12-23, optional): `docs/data-model.md` is the
+  reference.** `src/clouddb.py` (settings, connections), `src/ingest.py`
+  (boards → Postgres; what the cloud job runs), `src/sync.py` (Postgres →
+  `data/postings.db`, watchlist → `boards`), `src/personal.py` (applications and
+  answers → Postgres, `restore`), `cloud/` (migrations, grants, Dockerfile),
+  `scripts/setup_cloud_db.py`, `scripts/migrate_to_neon.py`. Rules to keep:
+  screens read local copies only; `src/ingest.py` must never read a profile;
+  psycopg is imported lazily so file mode works without it.
 - `server/` — Applyer backend: `data_api.py` (REST over src modules; EDITABLE_
   PROFILE_KEYS whitelist; `/api/criteria` GET/PUT = comment-preserving
   `job_criteria.yaml` editor, `/api/posting` = JD detail store-first/live-
@@ -411,8 +414,9 @@ efresh.log` at ~1 MB);
 
 **Submit outcomes** (`applications.json` vocabulary): `submitted` (agent,
 text-verified) · `manual_submission` (agent filled, human clicked) · `attempted`
-(unconfirmed). Only verified submits log; dedupe on (company, role) so retries
-update in place. **Spam rejection → manual submission (design choice):** never
+(unconfirmed). Only verified submits log. A retry updates the role's latest
+record; a submission confirmed on a later day than one already confirmed is a
+second application and gets its own record (2026-12-23). **Spam rejection → manual submission (design choice):** never
 auto-retry against reCAPTCHA v3 scoring — leave the form filled, hand to user,
 verify via success page + confirmation email. Screenshot-audit every "complete"
 application before reporting it.
@@ -431,6 +435,47 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-23 session: refresh fixed; hosting on Neon + GCP started.** Tracked
+  as the taskman epic "Host Job Applier's data on Neon and the postings refresh
+  on GCP" (resolve by title).
+  - **Refresh fix:** since the watchlist grew to 429 boards (2026-12-17), runs
+    lost 60-260 healthy boards to `PoolTimeout`: every board was fetched at once
+    on one client with a 100-connection pool. `fetch_all_with_status` now runs 20
+    boards at a time and retries a timeout once. Workday stays outside that cap
+    (it limits its own requests, and one big board can take minutes).
+  - **Verified live:** full refresh in 47 s, 19 failures instead of 228: Cursor
+    (404) and 18 Workday boards (`http_429`, unchanged). It marked 2,097 rows
+    removed, mostly Capital One and Salesforce rows frozen while those boards
+    failed; 28 sampled removals were all gone, 14 active ones all open.
+  - Tests: `tests/test_fetch_concurrency.py` (4 cases, no network).
+  - **Hosting, built:** schema, ingest, sync, personal uploads and migration, all
+    behind `JOB_APPLIER_DATASTORE` (default `file`). See `docs/data-model.md`.
+    It replaces the 2026-12-15 "personal data stays local" decision for this
+    install only.
+  - **Hosting, live:** Neon holds the migrated data (69,931 postings, 128
+    applications, 230 answers; 14 EEO/form-chrome answers stayed local). A Cloud
+    Run job refreshes it daily at 06:00 Pacific (`docs/deploy-gcp.md`). Its first
+    run read all 22 Workday boards, 18 of which answer this laptop with
+    `http_429`, and found 3,060 new postings.
+    A second run 7 minutes later was refused by 7 of them: space runs out.
+    That run removed 1,331 old Workday rows. Both runs read the same full
+    listings, but single jobs could not be checked: this laptop is blocked there.
+  - **This checkout is still in file mode.** To cut over: compare three days with
+    `scripts/compare_refreshes.py`, set `JOB_APPLIER_DATASTORE=cloud` in the main
+    checkout's `.env` (with the two connection strings), run `python -m src.sync`,
+    then disable, not delete, the Windows task. Ask the user first.
+  - **Known gap:** a company spelled differently in an application and on its board
+    ("DoorDash", "Doordashusa") is two `companies` rows. The posting link still
+    connects them.
+  - **Applies in file mode too:** the feed query screens titles first and never
+    loads descriptions; cards link to the first-found passing listing and show
+    the newest date; Greenhouse dates use `first_published` (they were the last
+    edit); store schema v6.
+  - **Bugs fixed on the way:** "Why us?" for one company overwrote the answer
+    saved for another (`data._find_answer`); applying to a role again overwrote
+    the first record; "Race/Ethnicity" resolved to the user's **city** at
+    confidence `exact` ("ethni-city"), so EEO answers could be filled wrongly and
+    five were saved in `applications.json`.
 - **2026-12-22 session: taskman is hosted.** The tracker moved off this machine;
   the `JOB` board was copied with the same keys and history, so the taskman keys
   (JOB-1..JOB-94) are unchanged. Tracked as taskman JOB-95.
@@ -1260,8 +1305,7 @@ proves liveness — apply re-verifies via `get_posting`/`open_job`.
    JOB-82…98 (multi-user M2–M4 backlog). JOB-33 closed 2026-08-10
    (superseded by JOB-81).
 6. ~~Commit the Workday M0 branch~~ — baselined in Phase 0 (2026-10-01) and
-   M1 built 2026-10-03 (see Current state). Still outstanding: taskman
-   ontology setup + dual-write harness test (datastore is file-only).
+   M1 built 2026-10-03 (see Current state).
 7. **2026-10 branch follow-ups** (`integrate/fixes-2026-10`, tip `573123e`):
    - **Open the PR to `main`** (merge is the user's click); restart Claude Code
      and the webapp afterwards.

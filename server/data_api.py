@@ -19,8 +19,8 @@ import yaml
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from src import (config, data as appdata, profiles as profiles_mod,
-                 refresh as refresh_job, store)
+from src import (clouddb, config, data as appdata, personal,
+                 profiles as profiles_mod, refresh as refresh_job, store, sync)
 from src.providers.watchlist import add_company, detect_ats_slug, get_posting
 
 router = APIRouter(prefix="/api")
@@ -60,16 +60,14 @@ def _refresh_health() -> dict | None:
 @router.get("/status")
 def status():
     run = store.last_run() if config.POSTINGS_DB_PATH.exists() else None
-    new_count = 0
-    if run:
-        result = store.list_postings_from_store()
-        new_count = sum(1 for p in result["postings"] if p["is_new"])
+    new_count = store.new_role_count() if run else 0
     return {
         "last_refresh": run["run_at"] if run else None,
         "store_age_hours": store.store_age_hours(),
         "new_qualifying": new_count,
         "watchlist_count": len(config.load_watchlist()),
         "health": _refresh_health(),
+        "cloud": personal.status() if clouddb.enabled() else None,
     }
 
 
@@ -125,12 +123,16 @@ async def posting_detail(url: str):
 
 
 def _application_key(a: dict) -> str:
-    """Opaque row identity the UI hands back to the outcome endpoint. It is the
+    """Opaque row identity the UI hands back to the outcome endpoint: the
+    record's id, since a role applied to twice has two rows. Records written
+    before ids existed fall back to the
     apply path's own dedupe key (`src.data._application_key`) joined on "|" —
     safe as a single string because `_normalize` strips everything outside
     `[a-z0-9 ]`, so no part can ever contain the separator. The UI must treat it
     as opaque; the server resolves it by recomputing the key for each record
     rather than parsing it back into fields."""
+    if a.get("id"):
+        return a["id"]
     return "|".join(appdata._application_key(
         a.get("company", ""), a.get("job_title", ""), a.get("url", "")))
 
@@ -179,7 +181,7 @@ def set_outcome(body: OutcomeSet):
     result = appdata.set_application_outcome(
         company=target.get("company", ""), job_title=target.get("job_title", ""),
         url=target.get("url", ""), outcome=body.outcome,
-        outcome_date=body.outcome_date)
+        outcome_date=body.outcome_date, application_id=target.get("id", ""))
     if result.get("status") != "updated":
         raise HTTPException(400, result.get("reason", result.get("status", "")))
     return {"application": _application_row(result["application"]),
@@ -409,6 +411,8 @@ class WatchlistAdd(BaseModel):
 @router.post("/watchlist")
 def watchlist_add(body: WatchlistAdd):
     result = add_company(body.url.strip())
+    if result["status"] == "added":
+        sync.push_boards_soon()
     if result.get("status") == "error":
         raise HTTPException(400, result.get("reason", "could not add"))
     return result

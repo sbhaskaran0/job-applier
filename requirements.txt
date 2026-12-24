@@ -11,3 +11,10 @@ fastapi
 uvicorn[standard]
 python-multipart
 claude-agent-sdk
+
+# hosted database (only used with JOB_APPLIER_DATASTORE=cloud)
+psycopg[binary]>=3.2
+
+# database migrations (scripts/setup_cloud_db.py)
+alembic
+sqlalchemy

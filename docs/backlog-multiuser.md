@@ -9,7 +9,7 @@
 > | Item below | Outcome |
 > |---|---|
 > | M2.1 to M2.3, M2.5, M2.6 (cloud database, accounts, cloud API, sync) | Not needed for this direction |
-> | M2.4 (shared refresh job) | Becomes Phase 4, the shared postings feed |
+> | M2.4 (shared refresh job) | Becomes Phase 4, the shared postings feed. Built 2026-12-23 for one user: `src/ingest.py`, [data-model.md](data-model.md) |
 > | M3 (onboarding) | Becomes Phase 3; the wizard's account step becomes API key entry |
 > | M4 (per-user filtering on the server) | Not needed: filtering stays local |
 >

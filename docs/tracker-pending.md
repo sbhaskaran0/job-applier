@@ -7,6 +7,29 @@ yet. Once the key is set, resolve existing issues by title with
 repo docs as tracker keys (see CLAUDE.md). File new stories under the hand-filed
 epic "Hand-filed session work (2026-10 fixes)", not dev-loop's "Loop backlog".
 
+## CRITICAL: prioritize first (filed 2026-12-22)
+
+taskman unreachable this session (connection refused, `TASKMAN_API_KEY` unset).
+When filing, create a new hand-filed epic **"Apply-flow guardrails (critical)"**
+(not dev-loop's "Loop backlog"), give every story below priority **urgent**, and
+work them before any other open story. Origin: the 2026-12-22 autonomous
+Greenhouse batch (Vercel / Tailscale / Airbnb). Most failures were procedural
+(skill steps skipped), so the fix is to enforce those steps in the tools rather
+than rely on prose instructions. Details of the run are in the
+"Greenhouse batch incidents (2026-12-22)" section below.
+
+| # | Story | Status | Notes |
+|---|---|---|---|
+| 1 | Stop `fill_many` / `fill_field` combobox Enter fallbacks from submitting the form | todo | `src/browser.py` ~L2787 (react-select: bare `keyboard.press("Enter")` when the option click throws) and ~L2854 (listbox type+Enter fallback). Wrap both in `_SUBMIT_GUARD_JS` like `_search_round`, or skip Enter when the widget's `aria-expanded` is false. Caused the Vercel premature submit (no resume, no EEO). Test: a fixture form whose option click raises must not fire a submit event. |
+| 2 | `snapshot_job` / `read_form` report every file-upload slot with label + required | todo | Greenhouse hides file inputs; Tailscale's required "Cover Letter*" slot (and the Resume slot) never appeared in fields, so Stage B routed no letter and the first submit failed validation. Add `file_slots: [{label, required, target: resume|cover|other}]` to the receipt and count a required cover slot toward crafting-lane routing. |
+| 3 | `create_draft(kind="cover_letter")` refuses when the posting has no cover-letter slot | todo | Enforces the skills' "No slot, no letter" rule in code (missed on Stedi 11-27, Clera 12-20). Check the job's prep file / last snapshot for a cover slot (file input labelled cover, or a cover-letter text field); refuse with a clear message otherwise, overridable only with an explicit `force` the user asks for. |
+| 4 | `submit_application` pre-flight: refuse while a required field or required upload slot is empty | todo | Name the empty fields in the result (`status: "blocked_required"`) and do not click. Would have caught Tailscale's missing cover letter before the first click and replaces the skill's prose "uncovered required field parks the job". |
+| 5 | Re-read and repair after every upload on Greenhouse (autofill race) | todo | Greenhouse "Autofill my application" rewrites fields asynchronously after a resume upload: First Name doubled to "SiddharthSiddharth" on all three jobs (Vercel went out that way despite `verified:true`), Airbnb education overwritten with UCSB Bachelor's 2020. `upload_resume` should wait for autofill to settle and return the fields it changed; text fills should clear before typing and re-verify after blur. |
+| 6 | `detect_verification_gate`: require a text hint or >= 4 segmented boxes | todo | False positive on Tailscale (count 1, mode single, empty hint, field count unchanged) sent the run down the email-code path while the real blocker was a validation error. |
+| 7 | `fill_verification_code`: fill segmented boxes by element, never by page focus | todo | Typed the first digit into the focused Postal/Zip field (zip became "8"), shifted the rest left, submit stayed disabled. Workaround that worked: `fill_many` each "security input N" by index. |
+
+### Earlier pending items
+
 | Story | Status | Notes |
 |---|---|---|
 | Workday sign-in: allow `myworkdaysite.com`, file ledger and registry per tenant | done | `workday_tenant_key`; unit-verified, no live run on that address yet |
@@ -191,3 +214,16 @@ hand-filed epic, not the "Loop backlog" epic. Details in SESSION_HANDOFF.md,
 | Workday text inputs report `verified: null` after fill | todo | name, address, postal code, LinkedIn; `read_form` reads them straight after |
 | `submit_application` misses the Workday success page | todo | landed on `/jobTasks/completed/application` with "Application Submitted"; returned `attempted`, nothing auto-logged |
 | 2026-11-13 Capital One record has `fields: []` | todo | Chrome-lane submits log no answers, so nothing reached history; consider capturing answers in the Chrome lane |
+
+### Greenhouse batch incidents (2026-12-22, autonomous apply-batch)
+
+taskman was unreachable this session (connection refused). File under the
+hand-filed epic, not the "Loop backlog" epic.
+
+| Story | Status | Notes |
+|---|---|---|
+| `fill_many` combobox fallback Enter submits a Greenhouse form | todo | **Severity high.** Vercel PM Agentic Observability was submitted mid-`fill_many` (after the SMS-consent combobox, index 28) before resume upload and optional EEO. Suspect `src/browser.py` ~L2787: react-select option click raises after the menu closed, then the bare `keyboard.press("Enter")` fallback hits a closed menu and submits. Wrap that Enter (and the listbox fallback ~L2854) in `_SUBMIT_GUARD_JS` like `_search_round`, or skip Enter when `aria-expanded` is false. Interim workaround used: upload resume first, fill required comboboxes last. |
+| Greenhouse prefill doubles First Name ("SiddharthSiddharth") | todo | Seen on Vercel (confirmation email addressed "SiddharthSiddharth", fill had reported `verified:true`), Tailscale and Airbnb. Greenhouse resume-parse / applicant autofill writes fields asynchronously around our typing; resume upload also overwrote Airbnb's education block (UCSB Bachelor's 2020). Fix: fill text fields after the upload settles and clear before typing, then re-verify. |
+| `snapshot_job`/`read_form` miss a required Greenhouse Cover Letter file slot | todo | Tailscale PM Workload Connectivity: "Cover Letter*" (Attach/Dropbox/Enter manually) was required but never listed in fields, so no letter was drafted; the first submit failed validation ("Cover Letter is required") and returned `attempted`. Surface file slots (label + required) in the snapshot receipt so Stage B can route a letter. |
+| `detect_verification_gate` false positive (count 1, single, no hint) | todo | Same Tailscale page, before any real gate: reported present with count 1 / mode single / empty text_hint. Require a text hint or >=4 segmented boxes before reporting present. |
+| `fill_verification_code` typed the first digit into the focused Postal/Zip field | todo | Segmented 8-box gate: zip became "8", boxes got digits 2-8 shifted left, submit stayed disabled and the tool errored. Workaround that worked: `fill_many` each box by index (Security code, security input 1..7), then refix zip. Tailscale submitted and confirmed after that. |

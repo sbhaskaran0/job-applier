@@ -21,6 +21,12 @@ from . import workday
 _UA = "Mozilla/5.0 (compatible; job-applier-watchlist/1.0)"
 _TIMEOUT = httpx.Timeout(20.0)
 
+# Boards fetched at once, Workday excepted. Every board used to be started
+# together on one client, whose pool holds 100 connections: harmless at 104
+# boards, but at 429 the overflow queued past the 20s timeout and up to 260
+# healthy boards a run were logged as failed (PoolTimeout).
+_BOARD_CONCURRENCY = 20
+
 # Default title prefilter for the search corpus: PHRASES (not bare words like
 # "product", which matches sales/eng titles). The MCP tool overrides these with
 # the criteria's acceptable_titles + excluded_seniority.
@@ -114,7 +120,8 @@ async def _fetch_greenhouse(client: httpx.AsyncClient, company: dict) -> list[di
             "title": j.get("title", ""), "location": loc,
             "remote": _is_remote_text(loc),
             "salary_min": None, "salary_max": None,  # not structured on Greenhouse
-            "posted": j.get("updated_at"),
+            # updated_at moves on every edit, so an old listing looked new
+            "posted": j.get("first_published") or j.get("updated_at"),
             # embed URL renders the fillable application form directly
             "url": f"https://boards.greenhouse.io/embed/job_app?for={slug}&token={j.get('id')}",
             "description": desc,
@@ -183,27 +190,47 @@ _FETCHERS = {"greenhouse": _fetch_greenhouse, "ashby": _fetch_ashby,
 # --------------------------------------------------------------------------- #
 # aggregate
 # --------------------------------------------------------------------------- #
-async def fetch_all_with_status() -> dict:
-    """Fetch every watchlist company concurrently. Returns
-    {"postings": [...], "errors": [{company, reason}]}."""
-    companies = config.load_watchlist()
+def _board_ref(co: dict) -> dict:
+    return {"company": co["name"], "ats": (co.get("ats") or "").lower(),
+            "slug": co.get("slug", "")}
+
+
+async def fetch_all_with_status(companies: list[dict] | None = None) -> dict:
+    """Fetch every board in `companies` (default: the watchlist) concurrently.
+    Returns {"postings": [...], "errors": [{company, ats, slug, reason}],
+    "incomplete": [same shape]}."""
+    if companies is None:
+        companies = config.load_watchlist()
     postings: list[dict] = []
     errors: list[dict] = []
 
     async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": _UA},
                                  follow_redirects=True) as client:
+        sem = asyncio.Semaphore(_BOARD_CONCURRENCY)
+
+        async def fetch(fetcher, co):
+            # Workday limits its own requests (see workday._sem), and one large
+            # board can take minutes, so it must not hold a slot here.
+            if fetcher is workday.fetch_workday:
+                return await fetcher(client, co)
+            async with sem:
+                try:
+                    return await fetcher(client, co)
+                except httpx.TimeoutException:
+                    return await fetcher(client, co)  # one retry, then give up
+
         async def one(co):
             fetcher = _FETCHERS.get((co.get("ats") or "").lower())
             if not fetcher:
-                return co["name"], None, f"unknown ats '{co.get('ats')}'"
+                return co, None, f"unknown ats '{co.get('ats')}'"
             try:
-                return co["name"], await fetcher(client, co), None
+                return co, await fetch(fetcher, co), None
             except Exception as e:  # network / 404 / shape change
-                return co["name"], None, f"{type(e).__name__}: {e}"
+                return co, None, f"{type(e).__name__}: {e}"
 
-        for name, rows, err in await asyncio.gather(*(one(c) for c in companies)):
+        for co, rows, err in await asyncio.gather(*(one(c) for c in companies)):
             if err:
-                errors.append({"company": name, "reason": err})
+                errors.append({**_board_ref(co), "reason": err})
             else:
                 postings.extend(rows)
 
@@ -213,17 +240,17 @@ async def fetch_all_with_status() -> dict:
     # and the ingest must skip its removal pass -- see store.refresh_from_fetch.
     # Reported separately from `errors` because the fetch did not fail; logging
     # it as a failure would trip the dark-board alarm on a healthy board.
-    failed_names = {e["company"] for e in errors}
+    failed = {(e["ats"], e["slug"]) for e in errors}
     incomplete: list[dict] = []
     for co in companies:
         if (co.get("ats") or "").lower() != "workday":
             continue
-        if co["name"] in failed_names:
+        if ("workday", co.get("slug", "")) in failed:
             continue
         note = workday.LAST_RUN_NOTES.get(co.get("slug", "")) or {}
         if note.get("truncated"):
             incomplete.append({
-                "company": co["name"],
+                **_board_ref(co),
                 "reason": "hit the offset wall (strategy %s, %s of %s rows)"
                           % (note.get("strategy"), note.get("rows"),
                              note.get("board_total"))})
