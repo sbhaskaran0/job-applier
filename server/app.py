@@ -20,10 +20,16 @@ from . import assist, chat, data_api, drafts_api, guard
 
 @asynccontextmanager
 async def _lifespan(_app):
-    # In the background: the pages open on the local copy straight away. Does
-    # nothing unless this checkout uses the hosted database.
-    threading.Thread(target=sync.refresh_if_stale, daemon=True).start()
+    threading.Thread(target=_prepare, daemon=True).start()
     yield
+
+
+def _prepare() -> None:
+    """In the background, so pages open on the local copy straight away. The
+    sync does nothing unless this checkout uses the hosted database."""
+    data_api.warm()
+    sync.refresh_if_stale()
+    data_api.warm()
 
 
 app = FastAPI(title="Applyer — Job Applier web wrapper", lifespan=_lifespan)

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { agoHours, fetchCriteria, formatSalary, formatYears, monogram, refreshPostings } from '../api'
-import type { Posting, Status } from '../types'
+import type { LoadState, Posting, Status } from '../types'
 import CraftMenu from './CraftMenu'
 import type { CraftChoice } from './CraftMenu'
 import JobDetailModal from './JobDetailModal'
@@ -92,6 +92,7 @@ const FIELD_LABEL: React.CSSProperties = {
 
 interface Props {
   postings: Posting[]
+  state: LoadState
   note?: string
   status?: Status | null
   selected: Set<string>
@@ -110,7 +111,7 @@ interface Props {
 }
 
 export default function PostingsPage({
-  postings, note, status, selected, setSelected, autonomous, setAutonomous, openApply, reload,
+  postings, state, note, status, selected, setSelected, autonomous, setAutonomous, openApply, reload,
   profileName, hiddenByCriteria, failingBoards, openCriteria, onCraft, onOpenDraft,
 }: Props) {
   const [titles, setTitles] = useState<string[]>([])
@@ -473,12 +474,14 @@ export default function PostingsPage({
             {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
-        <p>
-          {visible.length} of {pool.length} roles match
-          {groups.length > 0 && ` at ${groups.length} employer${groups.length > 1 ? 's' : ''}`}
-          {appliedShown > 0 && ` · ${appliedShown} already applied`}
-          {' · select to queue an application'}
-        </p>
+        {state === 'ready' && (
+          <p>
+            {visible.length} of {pool.length} roles match
+            {groups.length > 0 && ` at ${groups.length} employer${groups.length > 1 ? 's' : ''}`}
+            {appliedShown > 0 && ` · ${appliedShown} already applied`}
+            {' · select to queue an application'}
+          </p>
+        )}
         {refreshing && (
           <p style={{ color: 'var(--text-4)' }}>
             Sweeping the watchlist boards — this takes a minute…
@@ -699,9 +702,24 @@ export default function PostingsPage({
             </div>
           )}
           {grouped ? groups.map(renderGroup) : visible.map((p) => renderRow(p, false))}
-          {!visible.length && (
+          {state === 'loading' && (
+            <div role="status" style={{
+              display: 'flex', alignItems: 'center', gap: 10,
+              color: 'var(--text-3)', fontSize: 13.5, padding: '30px 4px',
+            }}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+                stroke="var(--clay)" strokeWidth="2.6" strokeLinecap="round"
+                style={{ animation: 'spin 1s linear infinite' }}>
+                <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+              </svg>
+              Loading postings…
+            </div>
+          )}
+          {state !== 'loading' && !visible.length && (
             <div style={{ color: 'var(--text-4)', fontSize: 13, padding: '30px 4px' }}>
-              No postings match these filters{postings.length === 0 && ' — run python -m src.refresh to fill the store'}.
+              {state === 'failed' ? 'Postings could not be loaded. Reload the page to try again.'
+                : postings.length ? 'No postings match these filters.'
+                  : 'No postings yet. Use Refresh to read the job boards.'}
             </div>
           )}
         </div>

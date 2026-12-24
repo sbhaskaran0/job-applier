@@ -5,7 +5,7 @@ import {
 } from './api'
 import { useAgentChat } from './chat'
 import type {
-  ApplicationRecord, Connection, DraftSummary, Page, Posting, Profile, ProfileSummary,
+  ApplicationRecord, Connection, DraftSummary, LoadState, Page, Posting, Profile, ProfileSummary,
   Status, WatchlistCompany,
 } from './types'
 import Sidebar from './components/Sidebar'
@@ -69,6 +69,8 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [postings, setPostings] = useState<Posting[]>([])
   const [postingsNote, setPostingsNote] = useState<string | undefined>()
+  // 'loading' only until a profile's first answer; later reloads keep the list up
+  const [postingsState, setPostingsState] = useState<LoadState>('loading')
   const [hiddenByCriteria, setHiddenByCriteria] = useState<number | undefined>()
   // employer (lowercased) -> refresh runs in a row its board has failed
   const [failingBoards, setFailingBoards] = useState<Record<string, number>>({})
@@ -98,7 +100,6 @@ export default function App() {
   }, [])
 
   const reload = useCallback(() => {
-    fetchStatus().then(setStatus).catch(() => setStatus(null))
     fetchPostings()
       .then((r) => {
         setPostings(r.postings)
@@ -106,11 +107,20 @@ export default function App() {
         setHiddenByCriteria(r.hidden_by_criteria)
         setFailingBoards(Object.fromEntries((r.companies_failed ?? []).map(
           (f) => [f.company.trim().toLowerCase(), f.consecutive ?? 1])))
+        setPostingsState('ready')
       })
-      .catch((e) => setPostingsNote(String(e)))
+      .catch((e) => {
+        setPostingsNote(String(e))
+        // a failed reload keeps the list already on screen
+        setPostingsState((s) => (s === 'ready' ? s : 'failed'))
+      })
+      // after the list, so nothing competes with it
+      .finally(() => {
+        fetchStatus().then(setStatus).catch(() => setStatus(null))
+        fetchWatchlist().then((r) => setWatchlist(r.companies)).catch(() => {})
+      })
     fetchApplications().then((r) => setApplications(r.applications)).catch(() => {})
     fetchProfile().then(setProfile).catch(() => {})
-    fetchWatchlist().then((r) => setWatchlist(r.companies)).catch(() => {})
     refreshDrafts()
     fetchConnections()
       .then((r) => {
@@ -130,13 +140,12 @@ export default function App() {
     .finally(() => setProfilesLoaded(true)), [])
 
   useEffect(() => { loadProfiles().catch(() => {}) }, [loadProfiles])
-  useEffect(() => { if (activeId) reload() }, [activeId, reload])
 
-  // A finished agent turn may have logged applications / added postings —
-  // refresh the data surfaces when the agent stops typing.
+  // Load once the profile is known, and again when an agent turn ends: it may
+  // have logged applications or added postings.
   useEffect(() => {
-    if (!chat.typing) reload()
-  }, [chat.typing, reload])
+    if (activeId && !chat.typing) reload()
+  }, [activeId, chat.typing, reload])
 
   useEffect(() => {
     localStorage.setItem('applyer-theme', theme)
@@ -153,9 +162,18 @@ export default function App() {
     }
   }, [profile, activeId])
 
+  // Another profile's list must not stay up while its own loads.
+  const clearPostings = () => {
+    setPostings([])
+    setPostingsNote(undefined)
+    setHiddenByCriteria(undefined)
+    setPostingsState('loading')
+  }
+
   const activate = async (p: ProfileSummary) => {
     try {
       const r = await activateProfile(p.id)
+      if (r.active_id !== activeId) clearPostings()
       setProfiles(r.profiles)
       setActiveId(r.active_id)
       setSwitchTarget(null)
@@ -169,6 +187,7 @@ export default function App() {
 
   const onCreateProfile = async (name: string) => {
     const r = await createProfile(name)
+    clearPostings()
     setProfiles(r.profiles)
     setActiveId(r.active_id)
     setNewProfileOpen(false)
@@ -270,7 +289,7 @@ export default function App() {
         )}
         {page === 'postings' && (
           <PostingsPage
-            postings={postings} note={postingsNote} status={status}
+            postings={postings} state={postingsState} note={postingsNote} status={status}
             selected={selected} setSelected={setSelected}
             autonomous={autonomous} setAutonomous={setAutonomous}
             openApply={() => setModalOpen(true)}

@@ -11,12 +11,14 @@ import json
 import os
 import re
 import shutil
+import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import yaml
 
-from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
 from src import (clouddb, config, data as appdata, personal,
@@ -57,10 +59,61 @@ def _refresh_health() -> dict | None:
         return None
 
 
+# The feed and the watchlist counts each screen every active posting, about
+# 0.4s of pure Python, and one page view needs them three times over. Run side
+# by side they slow each other to many seconds, so each result is worked out
+# once, by one request at a time, and reused until a file it reads changes.
+_cache: dict[str, tuple] = {}
+_cache_lock = threading.Lock()
+
+
+def _inputs() -> tuple:
+    """Changes whenever the store, the criteria or the application log does,
+    or another profile becomes active."""
+    db = config.POSTINGS_DB_PATH
+    out = []
+    for path in (db, Path(f"{db}-wal"), config.JOB_CRITERIA_PATH,
+                 config.APPLICATIONS_PATH):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if st.st_size:              # merely opening the store makes an empty -wal
+            out.append((str(path), st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def _cached(name: str, build):
+    with _cache_lock:
+        inputs = _inputs()          # read first: a change while building rebuilds
+        held = _cache.get(name)
+        if held is None or held[0] != inputs:
+            held = _cache[name] = (inputs, build())
+        return held[1]
+
+
+def _build_feed() -> tuple[bytes, int]:
+    """The whole feed as JSON, and how many of its cards are new."""
+    result = store.list_postings_from_store()
+    for p in result["postings"]:
+        p["ats"] = _ats_from_url(p["url"])
+    return (json.dumps(result, ensure_ascii=False).encode("utf-8"),
+            sum(p["is_new"] for p in result["postings"]))
+
+
+def warm() -> None:
+    """Build the feed before a page asks for it. Never raises."""
+    try:
+        if config.POSTINGS_DB_PATH.exists():
+            _cached("feed", _build_feed)
+    except Exception as exc:
+        print(f"feed not prepared: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 @router.get("/status")
 def status():
     run = store.last_run() if config.POSTINGS_DB_PATH.exists() else None
-    new_count = store.new_role_count() if run else 0
+    new_count = _cached("feed", _build_feed)[1] if run else 0
     return {
         "last_refresh": run["run_at"] if run else None,
         "store_age_hours": store.store_age_hours(),
@@ -72,14 +125,11 @@ def status():
 
 
 @router.get("/postings")
-def postings(query: str | None = None):
+def postings():
     if not config.POSTINGS_DB_PATH.exists():
         return {"postings": [], "last_refresh": None,
                 "note": "postings store missing — run: python -m src.refresh"}
-    result = store.list_postings_from_store(query=query)
-    for p in result["postings"]:
-        p["ats"] = _ats_from_url(p["url"])
-    return result
+    return Response(_cached("feed", _build_feed)[0], media_type="application/json")
 
 
 # One refresh at a time — a second click while a run is in flight gets a 409
@@ -391,7 +441,7 @@ def update_criteria(body: CriteriaUpdate):
 @router.get("/watchlist")
 def watchlist():
     companies = config.load_watchlist()
-    stats = {s["company"]: s for s in store.yield_stats()} \
+    stats = {s["company"]: s for s in _cached("yield", store.yield_stats)} \
         if config.POSTINGS_DB_PATH.exists() else {}
     out = []
     for c in companies:

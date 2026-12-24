@@ -389,3 +389,6 @@ export type AssistTarget =
   | { document: true }
 
 export type AssistSource = 'posting' | 'background' | 'stories' | 'template' | 'voice' | 'history'
+
+/** Whether a page's data has arrived; an empty list means nothing until it has. */
+export type LoadState = 'loading' | 'ready' | 'failed'

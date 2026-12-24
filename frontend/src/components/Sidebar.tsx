@@ -155,9 +155,13 @@ export default function Sidebar({
             }} />
           </div>
           <div style={{ fontSize: 12.5, color: 'var(--text-2)', marginTop: 6, lineHeight: 1.4 }}>
-            Watchlist synced{' '}
-            <b style={{ color: 'var(--ink)' }}>{agoHours(status?.store_age_hours ?? null)}</b>
-            {' '}· {status?.new_qualifying ?? 0} new roles
+            {status ? (
+              <>
+                Watchlist synced{' '}
+                <b style={{ color: 'var(--ink)' }}>{agoHours(status.store_age_hours)}</b>
+                {' '}· {status.new_qualifying} new roles
+              </>
+            ) : 'Status not loaded yet'}
           </div>
           {status?.cloud?.error && (
             <div title={status.cloud.error} style={{
