@@ -16,6 +16,11 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from src import config as _config  # noqa: E402
+
+# test_profile_aliases.py replaces this at import time; keep the real one.
+_LOAD_USER_PROFILE = _config.load_user_profile
+
 URL = os.environ.get("APPLYER_TEST_DATABASE_URL", "")
 _ready = False
 
@@ -35,6 +40,7 @@ def profile(tmp_path, monkeypatch):
     p.profile_yaml.write_text("city: Austin\nemail: t@example.test\n", encoding="utf-8")
     p.eeo_yaml.write_text("race_ethnicity: Decline\n", encoding="utf-8")
     monkeypatch.setattr(profiles, "active", lambda: p)
+    monkeypatch.setattr(config, "load_user_profile", _LOAD_USER_PROFILE)
     monkeypatch.setattr(config, "POSTINGS_DB_PATH", tmp_path / "postings.db")
     monkeypatch.setattr(config, "DIGEST_PATH", tmp_path / "digest.md")
     monkeypatch.setattr(config, "load_search_criteria", lambda: {"baseline": {

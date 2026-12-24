@@ -114,6 +114,7 @@ def test_retitled_job_still_counts_as_applied(cycle, profile):
 
 
 def test_unreachable_database_is_reported_not_raised(profile, monkeypatch):
+    pytest.importorskip("psycopg")
     monkeypatch.setenv("JOB_APPLIER_DATASTORE", "cloud")
     monkeypatch.setenv("APPLYER_APP_URL", "postgresql://nobody@127.0.0.1:1/none")
     monkeypatch.setattr(sync, "_last_try", 0.0)
