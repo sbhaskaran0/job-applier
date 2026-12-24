@@ -26,7 +26,8 @@ mcp = MCPServer("job-applier")
 async def open_job(url: str, new_tab: bool = False, company: str = "") -> dict:
     """Open a job posting / application page in the live browser (non-headless,
     so the user can watch). One-shot: returns {title, detected_ats, tab_id,
-    intervention:{blocked,signals,message}, fields:[...]} — i.e.
+    intervention:{blocked,signals,message}, fields:[...], file_slots:[...],
+    cover_slot} — i.e.
     it ALSO runs the CAPTCHA/intervention check and reads the form, so you don't
     need separate check_for_intervention / read_form calls right after opening.
 
@@ -38,9 +39,28 @@ async def open_job(url: str, new_tab: bool = False, company: str = "") -> dict:
     `company` to label the tab in list_tabs. Manage tabs with list_tabs /
     switch_tab / close_tab.
 
+    `file_slots` lists every upload slot, including the ones sites hide from
+    read_form: [{label, required, target: resume|cover|other, filled}].
+    `cover_slot` says where a cover letter could go: "file", "text" or "none"
+    (null when the page shows no application form yet).
+
     If intervention.blocked is true, stop and ask the user to clear it. Re-call
     read_form only if the page later navigates/changes."""
-    return await browser.session.open_job(url, new_tab=new_tab, company=company)
+    res = await browser.session.open_job(url, new_tab=new_tab, company=company)
+    return {**res, **await _slots(res.get("fields") or [], url)}
+
+
+async def _slots(fields: list[dict], url: str = "") -> dict:
+    """{file_slots, cover_slot} of the active page, remembered for
+    create_draft's cover-letter check."""
+    session = browser.session
+    slots = await session.file_slots()
+    if len(browser.form_fields(fields)) < 4 and not slots:
+        return {"file_slots": [], "cover_slot": None}
+    where = browser.cover_slot(fields, slots)
+    opened = (session.tabs.get(session.active_id) or {}).get("url", "")
+    drafts.note_cover_slot([url or opened, session.page.url], where)
+    return {"file_slots": slots, "cover_slot": where}
 
 
 @mcp.tool()
@@ -79,8 +99,16 @@ async def read_form(values_only: bool = False) -> list:
     (not discover fields). Use it for post-fill verification passes to avoid
     re-sending option lists and metadata you already have. Either way, long
     native <select> lists are summarized (options_count / options_sample /
-    options_note); call get_field_options(index) for the full list."""
-    return await browser.session.read_form(values_only=values_only)
+    options_note); call get_field_options(index) for the full list.
+
+    A full read ends with one {kind: "file_slot", label, required, target,
+    filled} row per upload slot. Those rows have no index: attach files with
+    upload_resume, which finds the slot itself."""
+    fields = await browser.session.read_form(values_only=values_only)
+    if values_only:
+        return fields
+    slots = (await _slots(fields))["file_slots"]
+    return fields + [{"kind": "file_slot", **s} for s in slots]
 
 
 @mcp.tool()
@@ -500,7 +528,12 @@ async def snapshot_job(url: str, company: str = "", out_dir: str = "") -> dict:
     same file); snapshot does not infer them.
 
     Returns only {url, company, job_title, ats, prep_path, field_count,
-    required_count, freetext_count, status, park_reason, recaptcha_warning?}:
+    required_count, freetext_count, file_slots, cover_slot, status, park_reason,
+    recaptcha_warning?}:
+      - `file_slots` is every upload slot, hidden ones included ({label,
+        required, target, filled}); `cover_slot` is "file", "text" or "none".
+        A REQUIRED cover-letter file slot adds 1 to `freetext_count`, so the job
+        goes to the crafting lane. With "none", never draft a letter.
       - status "snapshotted": form read and file written. `freetext_count` is the
         number of multi-line/free-text fields (textarea / contenteditable / ARIA
         textbox) — the routing signal for batch prep: 0 => resolve inline
@@ -565,6 +598,7 @@ async def snapshot_job(url: str, company: str = "", out_dir: str = "") -> dict:
                 "park_reason": "no fields (dead/removed posting or unreadable form)"}
     if jd_text is None:
         jd_text = await browser.session.get_job_text()
+    slots = await _slots(fields, url)
     prep_dir = Path(out_dir) if out_dir else config.PREP_DIR
     prep_dir.mkdir(parents=True, exist_ok=True)
     prep_path = prep_dir / f"{tailor.job_slug(company, title, url)}.json"
@@ -572,11 +606,12 @@ async def snapshot_job(url: str, company: str = "", out_dir: str = "") -> dict:
         json.dumps({"url": url, "company": company, "job_title": title,
                     "ats": ats,
                     "snapshot_at": datetime.now(timezone.utc).isoformat(),
-                    "fields": fields, "jd_text": jd_text},
+                    "fields": fields, **slots, "jd_text": jd_text},
                    indent=2, ensure_ascii=False),
         encoding="utf-8")
-    freetext_count = sum(1 for f in fields if f.get("multiline"))
-    out = {**base, "prep_path": str(prep_path), "field_count": len(fields),
+    freetext_count = sum(1 for f in fields if f.get("multiline")) + any(
+        s["target"] == "cover" and s["required"] for s in slots["file_slots"])
+    out = {**base, **slots, "prep_path": str(prep_path), "field_count": len(fields),
            "required_count": sum(1 for f in fields if f.get("required")),
            "freetext_count": freetext_count,
            "status": "snapshotted", "park_reason": None}
@@ -603,6 +638,10 @@ async def submit_application(index: int = -1, company: str = "",
     submit button is located automatically (across frames, never a
     "Quick Apply" button).
 
+    "blocked_required" means NOTHING was clicked: `missing` lists each required
+    field or upload slot that is still empty, or that holds its answer twice.
+    Fill those and call again; if one cannot be filled, park the job.
+
     The result's `status` is VERIFIED from the page text: "submitted" only when
     an explicit success message shows; "rejected_spam" when a spam/submission-
     failure banner shows (Ashby invisible-reCAPTCHA scoring — leave the filled
@@ -616,6 +655,8 @@ async def submit_application(index: int = -1, company: str = "",
     "submitted". The `capture` field summarizes what was persisted."""
     result = await browser.session.submit_application(index if index >= 0 else None)
     snapshot = result.pop("form_snapshot", [])
+    if result.get("status") == "blocked_required":
+        return result               # nothing was sent, so nothing to record
     try:
         result["capture"] = data.capture_submission(
             snapshot, company=company, job_title=job_title,
@@ -1091,7 +1132,8 @@ def _draft_ref(d: dict) -> dict:
 @mcp.tool()
 def create_draft(kind: str, company: str = "", job_title: str = "", url: str = "",
                  content: dict | None = None, status: str = "draft",
-                 origin: str = "agent", note: str = "") -> dict:
+                 origin: str = "agent", note: str = "",
+                 force: bool = False) -> dict:
     """Create a reviewable draft the user sees as a card in the Applyer chat
     and edits in a modal. Never print the draft text in chat: the card is the
     review surface.
@@ -1111,10 +1153,23 @@ def create_draft(kind: str, company: str = "", job_title: str = "", url: str = "
     lints and materialises; if lint blocks, the result has `approval_blocked`
     and the draft stays a draft). origin: agent | blank | template.
     Creating a draft supersedes earlier drafts of the same kind for the job.
+    A cover letter needs somewhere to go: this returns {"status": "refused"}
+    unless the form at `url` was opened (open_job / snapshot_job) and has a
+    cover-letter slot. Pass force=True only when the USER asked for the letter
+    anyway. A blank one the user writes themselves (origin "blank") is allowed.
     Returns {draft_id, kind, status, version, superseded[, lint,
     approval_blocked]}. Then WAIT for the user's chat message
     "[approved] draft <id> v<n>" or "[changes requested] draft <id> v<n>: ...";
     approval is never an agent action."""
+    if kind == "cover_letter" and origin != "blank" and not force:
+        where = drafts.known_cover_slot(url)
+        if where not in ("file", "text"):
+            return {"status": "refused",
+                    "reason": "no_cover_slot" if where else "form_not_checked",
+                    "note": ("this form has nowhere to submit a cover letter; "
+                             "skip it and tell the user why") if where else
+                            "open the application form first (open_job or "
+                            "snapshot_job with this url), then try again"}
     got = drafts.create(kind, company=company, job_title=job_title, url=url,
                         content=_content_arg(content), status=status,
                         origin=origin, note=note,

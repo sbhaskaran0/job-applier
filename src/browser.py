@@ -577,7 +577,9 @@ _SUBMIT_GUARD_JS = r"""
   st.c = (e) => {
     const b = e.target && e.target.closest &&
       e.target.closest('button, input[type=submit], input[type=image]');
-    if (b && b.form === form && (b.type === 'submit' || b.type === 'image')) {
+    // The field's own button is not a submit control, even when it has no
+    // type attribute; the submit listener above still covers it.
+    if (b && b !== el && b.form === form && (b.type === 'submit' || b.type === 'image')) {
       e.preventDefault(); e.stopImmediatePropagation(); st.blocked++; } };
   window.addEventListener('submit', st.s, true);
   window.addEventListener('click', st.c, true);
@@ -776,6 +778,7 @@ _CODE_INPUTS_JS = r"""
       + (el.getAttribute('aria-label')||'') + ' '
       + (el.getAttribute('placeholder')||'') + ' '
       + (el.getAttribute('autocomplete')||'')).toLowerCase();
+    if (/(zip|post(al)?[- _]?code|country|area|dial|phone|promo|referral|coupon)/.test(s)) return false;
     return /(verif|one[- ]?time|otp|passcode|\bcode\b|security code)/.test(s);
   };
   let picked = [], mode = 'single';
@@ -785,6 +788,9 @@ _CODE_INPUTS_JS = r"""
     const n = inputs.filter(named);
     if (n.length) { picked = n.slice(0, 1); mode = 'single'; }
   }
+  // Tags from an earlier look must go: a zip field tagged then would be
+  // taken for the first code box now.
+  document.querySelectorAll('[data-jacode]').forEach(e => e.removeAttribute('data-jacode'));
   picked.forEach((el, i) => el.setAttribute('data-jacode', String(i)));
   return { count: picked.length, mode };
 }
@@ -888,17 +894,33 @@ const errorIn = (box) => {
 const removableIn = (box) => !!(box && Array.from(box.querySelectorAll('button, [role=button]'))
   .some(b => /\b(remove|delete|clear)\b/i.test(
     (b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''))));
+// "Enter manually" swaps the input for a textarea: text in it fills the slot.
+const typedIn = (box) => !!(box && Array.from(box.querySelectorAll('textarea'))
+  .some(t => (t.value || '').trim()));
 const state = (box) => ({busy: busyIn(box), slot_error: errorIn(box),
-                         removable: removableIn(box)});
+                         removable: removableIn(box), typed: typedIn(box)});
+// Required: the attribute on the input or its group, a marker in the label
+// ("Cover Letter*"), or a label styled as required (Ashby).
+const requiredIn = (el, box, label) => {
+  const on = (n) => !!n && (n.required === true ||
+    n.getAttribute('aria-required') === 'true');
+  const lab = el && el.id ?
+    document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+  return on(el) || on(box) || on(el && groupOf(el)) ||
+    /[*\u2731]|\(required\)/i.test(label || '') ||
+    /^[^*\u2731]{0,60}[*\u2731]/.test(clean(box && box.innerText)) ||
+    !!(lab && /required/i.test(lab.className || ''));
+};
 const describe = (el, i) => {
   const box = tightBox(el);
   const slot = slotOf(el);
-  return Object.assign({i: i, present: true,
+  const label = clean(labelOf(el) + ' ' + groupName(groupOf(el)));
+  return Object.assign({i: i, present: true, required: requiredIn(el, slot, label),
           text: clean(box && box.innerText).slice(0, 200),
           single: !!box && nFiles(box) === 1,
           name: el.name || '', id: el.id || '',
           aria: el.getAttribute('aria-label') || '',
-          label: clean(labelOf(el) + ' ' + groupName(groupOf(el))),
+          label: label,
           slot: slot ? slot.getAttribute(SLOT) : '',
           slot_text: clean(slot && slot.innerText).slice(0, 200),
           file: (el.files && el.files[0] && el.files[0].name) || ''},
@@ -907,7 +929,7 @@ const describe = (el, i) => {
 const RESUME_NAME = (t) => /resume|\bcv\b|curriculum/i.test(t) && !/cover/i.test(t);
 const gone = (box, label) => {
   const t = clean(box.innerText).slice(0, 200);
-  return Object.assign({i: -1, present: false, text: t, single: true,
+  return Object.assign({i: -1, present: false, required: requiredIn(null, box, label), text: t, single: true,
           name: '', id: '', aria: '', label: label,
           slot: box.getAttribute(SLOT), slot_text: t, file: ''}, state(box));
 };
@@ -1068,6 +1090,61 @@ def _looks_filled(c: dict) -> bool:
     return bool(c.get("removable") or _FILENAME_RE.search(text))
 
 
+_COVER_LETTER_RE = re.compile(r"cover\s*letter", re.I)
+_REQUIRED_MARK_RE = re.compile(r"(?:[*\u2731]|\(required\))\s*$", re.I)
+
+
+def describe_slot(c: dict) -> dict:
+    """A file slot as the caller sees it: {label, required, target, filled}."""
+    text = str(c.get("text") or "")
+    if _is_resume_slot(c):
+        target = "resume"
+    elif _COVER_RE.search(_own(c)) or (_COVER_RE.search(text)
+                                       and not _RESUME_RE.search(text)):
+        target = "cover"
+    else:
+        target = "other"
+    label = c.get("label") or c.get("aria") or text or c.get("name") or "file"
+    return {"label": " ".join(str(label).split())[:80],
+            "required": bool(c.get("required")), "target": target,
+            "filled": bool(c.get("file") or c.get("typed") or _looks_filled(c))}
+
+
+def cover_slot(fields: list[dict], slots: list[dict]) -> str:
+    """Where this form takes a cover letter: "file", "text" or "none"."""
+    if any(s["target"] == "cover" for s in slots):
+        return "file"
+    if any(f.get("kind") == "text" and _COVER_LETTER_RE.search(f.get("label") or "")
+           for f in fields):
+        return "text"
+    return "none"
+
+
+def missing_required(fields: list[dict]) -> list[dict]:
+    """The required questions on a form that hold no answer. A radio or
+    checkbox group is answered when any of its options is checked. File
+    inputs are judged by slot, not here."""
+    out, groups = [], {}
+    for f in fields:
+        kind, held = f.get("kind"), str(f.get("current_value") or "").strip()
+        need = bool(f.get("required") or
+                    _REQUIRED_MARK_RE.search(f.get("label") or ""))
+        if kind == "file":
+            continue
+        if kind in ("radio", "checkbox"):
+            if kind == "radio" and not f.get("group"):
+                continue            # options that cannot be tied together
+            g = groups.setdefault((kind, f.get("group") or f["index"]),
+                                  {"field": f, "need": False, "held": False})
+            g["need"] |= need
+            g["held"] |= bool(held)
+        elif need and not held:
+            out.append(f)
+    out += [g["field"] for g in groups.values() if g["need"] and not g["held"]]
+    return [{"index": f["index"], "kind": f["kind"], "label": f.get("label") or ""}
+            for f in sorted(out, key=lambda f: f["index"])]
+
+
 def _slot_key(c: dict):
     """Stable identity of a file slot across re-renders: the data-jaslot tag
     on its slot box (it survives the input being unmounted), else id, else
@@ -1157,6 +1234,26 @@ def _verify_upload(fname: str, before: dict | None, after: dict | None) -> dict:
     if after.get("slot_error"):
         res["slot_error"] = str(after["slot_error"])[:160]
     return res
+
+
+# JS: does the dropdown at data-jaidx=idx hold a choice that its input does not
+# show? Multi-select dropdowns render picks as chips, and some keep them only in
+# a hidden input. Asked before calling a required dropdown empty.
+_HOLDS_CHOICE_JS = r"""
+(idx) => {
+  const el = document.querySelector('[data-jaidx="' + idx + '"]');
+  if (!el) return true;
+  const ctl = el.closest('[class*="control"]') ||
+              (el.parentElement && el.parentElement.parentElement);
+  if (!ctl) return false;
+  if (ctl.querySelector('[class*="multi-value"], [class*="multiValue"], ' +
+      '[class*="single-value"], [class*="singleValue"], [class*="pill" i], ' +
+      '[class*="chip" i], [data-automation-id="selectedItem"]')) return true;
+  const box = ctl.parentElement;
+  return !!box && box.querySelectorAll('[data-jaidx]').length === 1 &&
+    Array.from(box.querySelectorAll('input[type=hidden]')).some(h => h.value);
+}
+"""
 
 
 # JS: the validation errors a page is currently showing, mapped back to the
@@ -1918,6 +2015,14 @@ def _pick_result(value: str, results: list, exact_only: bool = False):
     return None
 
 
+def _repeated(value: str, observed: str) -> bool:
+    """Does the field hold `value` two or more times over ("AnaAna")? A site's
+    autofill racing with our typing does this."""
+    a = re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+    b = re.sub(r"[^a-z0-9]+", "", (observed or "").casefold())
+    return bool(a) and len(b) > len(a) and b == a * (len(b) // len(a))
+
+
 def _values_match(expected: str, observed: str) -> bool:
     """Did the field end up holding `expected`, allowing for site formatting?
 
@@ -1925,12 +2030,13 @@ def _values_match(expected: str, observed: str) -> bool:
     "(415) 555-1212", a currency field gains "$", a select shows the option
     label with trailing whitespace. A strict comparison turns every one of
     those into a bogus retry. So: casefold, drop non-alphanumerics, and accept
-    when either string contains the other. Two empty strings never match — an
+    when either string contains the other, except when one is just the other
+    repeated ("AnaAna" is not "Ana"). Two empty strings never match — an
     empty read-back is the signal that the fill did not land.
     """
     a = re.sub(r"[^a-z0-9]+", "", (expected or "").casefold())
     b = re.sub(r"[^a-z0-9]+", "", (observed or "").casefold())
-    if not a or not b:
+    if not a or not b or _repeated(a, b) or _repeated(b, a):
         return False
     return a in b or b in a
 
@@ -2081,7 +2187,7 @@ class BrowserSession:
               "workday" if "workday" in host else "generic"
         title = await page.title()
         tab = self.tabs[self.active_id]
-        tab.update(url=url, title=title, filled=False,
+        tab.update(url=url, title=title, filled=False, typed={},
                    company=company or tab.get("company", ""))
         # One-shot: also return the intervention check and the parsed form so the
         # common open path is a single round-trip instead of three. read_form()
@@ -2318,7 +2424,12 @@ class BrowserSession:
             # Field of Study came back verified:true over empty boxes.
             await self._blur(index)
         observed = await self._read_back(index)
+        if kind == "text" and _repeated(value, observed or ""):
+            await self._retype(index, value)
+            observed = await self._read_back(index)
         res = _fill_result(index, kind, value, observed)
+        if kind == "text" and res.get("verified") and meta.get("label"):
+            self.tabs[self.active_id].setdefault("typed", {})[meta["label"]] = value
         if kind == "text" and observed == "" and value:
             res["note"] = ("the typed value did not survive leaving the field: "
                            "a search/prompt widget that needs a pick from its "
@@ -2400,6 +2511,25 @@ class BrowserSession:
         except Exception:
             return []
 
+    async def _guarded_enter(self, index: int) -> int:
+        """Press Enter without letting it submit the form (see
+        _SUBMIT_GUARD_JS). Returns how many submits were blocked. Every Enter
+        this class presses goes through here: a bare one sent a half-filled
+        Vercel application on 2026-12-22."""
+        frame = self.fields[index]["frame"]
+        # Not guarded means not pressed: let a failure here propagate.
+        await frame.evaluate(_SUBMIT_GUARD_JS, [index, True])
+        try:
+            await self.page.keyboard.press("Enter")
+            await self.page.wait_for_timeout(300)
+        finally:
+            try:
+                blocked = int(await frame.evaluate(_SUBMIT_GUARD_JS,
+                                                   [index, False]) or 0)
+            except Exception:
+                blocked = 0
+        return blocked
+
     async def _search_round(self, index: int, loc, value: str, before: list,
                             prev=None):
         """Type `value`, press Enter (with the form-submit guard on), and
@@ -2413,19 +2543,7 @@ class BrowserSession:
         await self.page.keyboard.type(value, delay=30)
         if not await self._focus(loc, index):
             return None
-        try:
-            await frame.evaluate(_SUBMIT_GUARD_JS, [index, True])
-        except Exception:
-            pass
-        try:
-            await self.page.keyboard.press("Enter")
-            await self.page.wait_for_timeout(300)
-        finally:
-            try:
-                blocked = int(await frame.evaluate(_SUBMIT_GUARD_JS,
-                                                   [index, False]) or 0)
-            except Exception:
-                blocked = 0
+        blocked = await self._guarded_enter(index)
         chips, results = list(before), []
         for _ in range(int(self._SEARCH_WAIT_S / 0.3)):
             await self.page.wait_for_timeout(300)
@@ -2756,6 +2874,7 @@ class BrowserSession:
         matches, the typed text is cleared and the real options are returned
         (status "unmatched") so the caller can refill with the right label."""
         frame = self.fields[index]["frame"]
+        value, blocked = " ".join(value.split()), 0   # a typed newline is an Enter
         await loc.click()
         await self.page.wait_for_timeout(200)
         await self.page.keyboard.type(value, delay=20)
@@ -2784,10 +2903,15 @@ class BrowserSession:
                 await frame.get_by_role("option", name=target).first \
                     .click(timeout=1500)
             except Exception:
-                await self.page.keyboard.press("Enter")
+                # The click can fail because the pick already closed the menu.
+                # Enter only makes sense while the menu is still open.
+                if await frame.evaluate(_EXPANDED_JS, index) is not False:
+                    blocked = await self._guarded_enter(index)
         await self.page.wait_for_timeout(200)
         committed = await self._read_back(index)
         res = _fill_result(index, "combobox", value, committed, expected=target)
+        if blocked:
+            res["blocked_form_submits"] = blocked
         if res.get("verified") is True:
             res["value"] = committed
             return res
@@ -2849,13 +2973,14 @@ class BrowserSession:
         # also the ONLY path when ARIA scoping failed — an unscoped option list
         # can belong to a different widget entirely, so clicking from it would
         # answer the wrong question.
-        await self.page.keyboard.type(value, delay=100)
+        await self.page.keyboard.type(" ".join(value.split()), delay=100)
         await self.page.wait_for_timeout(600)
-        await self.page.keyboard.press("Enter")
-        await self.page.wait_for_timeout(300)
+        blocked = await self._guarded_enter(index)
         observed = await self._read_back(index)
         res = _fill_result(index, "combobox", value, observed)
         res["widget"] = "listbox"
+        if blocked:
+            res["blocked_form_submits"] = blocked
         if res.get("verified") is True:
             res["value"] = observed or value
             return res
@@ -2951,6 +3076,20 @@ class BrowserSession:
             except Exception as e:
                 results.append({"index": idx, "status": "error",
                                 "error": f"{type(e).__name__}: {e}"})
+        # A site can rewrite a field after it was verified (Greenhouse turned
+        # one first name into itself twice), so look at the text once more.
+        texts = [r for r in results if r.get("kind") == "text"
+                 and r.get("verified") is True and not r.get("widget")]
+        if texts:
+            await self.page.wait_for_timeout(400)
+        for r in texts:
+            held = await self._read_back(r["index"])
+            if held is None or _values_match(r["value"], held):
+                continue
+            r["rewritten_to"] = held
+            if not await self._retype(r["index"], r["value"]):
+                r.update(status="uncommitted", verified=False, observed_value=held,
+                         note="the site keeps rewriting this field")
         return results
 
     # ------------------------------------------------------------------ #
@@ -3520,11 +3659,74 @@ class BrowserSession:
         file input, refused slot, page re-rendered mid-upload) are returned as
         {"status": "error", ...}, never raised."""
         self._mark_filled()
+        before = await self._held_values() if target == "resume" else {}
         try:
-            return await self._upload_file(index, path, target)
+            res = await self._upload_file(index, path, target)
         except Exception as e:
             return {"status": "error", "target": target,
                     "error": f"{type(e).__name__}: {e}"}
+        if res.get("status") == "uploaded":
+            changes = await self._undo_autofill(before) if before else []
+            if changes:
+                res["autofill_changes"] = changes
+                res["autofill_note"] = (
+                    "the site rewrote these fields after the upload. Text you "
+                    "had filled was put back (restored); check every other one, "
+                    "it may hold a wrong or outdated answer")
+        return res
+
+    async def _held_values(self) -> dict:
+        """{index: value} for every scanned field that can be read, except
+        files and passwords. Uses the existing tags, so indexes stay valid."""
+        out = {}
+        for i, meta in list(self.fields.items()):
+            if meta.get("kind") != "file" and not meta.get("sensitive"):
+                held = await self._read_back(i)
+                if held is not None:
+                    out[i] = held
+        return out
+
+    # Greenhouse reads the resume on its server and fills the form a few
+    # seconds after the upload: wait at least MIN, then until nothing has
+    # changed for QUIET, and give up after MAX.
+    _AUTOFILL_MIN_S = 3.0
+    _AUTOFILL_QUIET_S = 1.5
+    _AUTOFILL_MAX_S = 10.0
+
+    async def _undo_autofill(self, before: dict) -> list[dict]:
+        """Wait for a resume autofill to finish, put back text it overwrote,
+        and report every field it changed."""
+        clock = asyncio.get_running_loop().time
+        start = changed_at = clock()
+        now = before
+        while clock() - start < self._AUTOFILL_MAX_S and (
+                clock() - start < self._AUTOFILL_MIN_S
+                or clock() - changed_at < self._AUTOFILL_QUIET_S):
+            await asyncio.sleep(0.4)
+            seen = await self._held_values()
+            if seen != now:
+                now, changed_at = seen, clock()
+        out = []
+        for i, was in before.items():
+            if i not in now or now[i] == was:
+                continue
+            meta = self.fields[i]
+            row = {"index": i, "label": meta.get("label"), "before": was,
+                   "after": now[i], "restored": False}
+            if was and meta["kind"] == "text" and not meta.get("widget"):
+                row["restored"] = await self._retype(i, was)
+            out.append(row)
+        return out
+
+    async def _retype(self, index: int, value: str) -> bool:
+        """Set a plain text field again; True when it then holds `value`."""
+        try:
+            loc, _ = self._locator(index)
+            await loc.fill(value)
+            await self._blur(index)
+            return _values_match(value, await self._read_back(index) or "")
+        except Exception:
+            return False
 
     async def _eval(self, frame, js, arg=None):
         """frame.evaluate with a short timeout: a re-rendering dropzone must
@@ -3638,6 +3840,11 @@ class BrowserSession:
                              "input(s) on the page are cover-letter slots; the "
                              "resume was not put there."}
         raise RuntimeError("No file input found on the page to attach the resume.")
+
+    async def file_slots(self) -> list[dict]:
+        """Every upload slot on the page, hidden inputs included (read_form
+        cannot see those): [{label, required, target, filled}]."""
+        return [describe_slot(c) for c in await self._file_slot_snapshot()]
 
     async def _file_slot_snapshot(self) -> list[dict]:
         """Descriptors of every file input in every frame, tagged with the
@@ -3808,7 +4015,9 @@ class BrowserSession:
                    "we sent", "enter the code", "one-time code", "sent you a code",
                    "check your email", "6-digit", "8-character", "enter the 8"]
         hint = next((p for p in phrases if p in body), "")
-        present = count > 0 or bool(hint)
+        # One lone "code" field with no such wording is not a gate: on
+        # 2026-12-22 it was the Postal Code of a form that had failed validation.
+        present = mode == "segmented" or bool(hint)
         return {"present": present, "count": count, "mode": mode,
                 "text_hint": hint,
                 "message": ("Email verification-code gate detected — fetch the "
@@ -3818,13 +4027,14 @@ class BrowserSession:
                             else "No verification-code gate detected.")}
 
     async def fill_verification_code(self, code: str) -> dict:
-        """Fill a detected verification-code gate with `code`. Focuses the first
-        code box and types the whole code (segmented OTP components auto-advance;
-        a single field takes it directly), then leaves submission to the caller
-        (submit_application). Returns {status, mode, count}."""
+        """Fill a detected verification-code gate with `code`, one character
+        per box, always by element and never through page focus, then read the
+        boxes back. Submission is left to the caller (submit_application).
+        Returns {status, mode, count, code_len}; status is "filled" only when
+        the boxes hold the code."""
         if self.page is None:
             raise RuntimeError("No page open.")
-        code = (code or "").strip()
+        code = "".join((code or "").split())
         if not code:
             return {"status": "error", "note": "empty code"}
         for frame in self.page.frames:
@@ -3834,25 +4044,27 @@ class BrowserSession:
                 continue
             if not info or info.get("count", 0) <= 0:
                 continue
-            mode = info.get("mode")
-            if mode == "segmented":
-                # One char per box, in the tagged DOM order — deterministic and
-                # independent of whether the OTP widget auto-advances focus.
-                boxes = frame.locator("[data-jacode]")
-                cnt = await boxes.count()
-                for i in range(min(cnt, len(code))):
-                    box = boxes.nth(i)
-                    try:
-                        await box.fill(code[i])
-                    except Exception:
-                        await box.click()
-                        await self.page.keyboard.type(code[i])
-                    await self.page.wait_for_timeout(40)
-            else:
-                await frame.locator('[data-jacode="0"]').first.fill(code)
-            await self.page.wait_for_timeout(200)
-            return {"status": "filled", "mode": mode,
-                    "count": info["count"], "code_len": len(code)}
+            count, mode = info["count"], info.get("mode")
+            out = {"mode": mode, "count": count, "code_len": len(code)}
+            parts = list(code) if mode == "segmented" else [code]
+            if len(parts) != count:
+                return {**out, "status": "error",
+                        "note": f"the code has {len(code)} characters but the page "
+                                f"has {count} boxes; nothing was typed"}
+            boxes = [frame.locator(f'[data-jacode="{i}"]').first
+                     for i in range(count)]
+            held = []
+            for _ in range(2):      # a box that moves focus can drop one
+                for box, part, now in zip(boxes, parts, held or [None] * count):
+                    if now != part:
+                        await box.fill(part, timeout=3000)
+                        await self.page.wait_for_timeout(40)
+                await self.page.wait_for_timeout(200)
+                held = [await box.input_value(timeout=3000) for box in boxes]
+                if held == parts:
+                    return {**out, "status": "filled"}
+            return {**out, "status": "error",
+                    "note": "the code boxes did not keep the code; enter it by hand"}
         return {"status": "no_code_input",
                 "note": "no verification-code input detected on the page"}
 
@@ -4946,6 +5158,33 @@ class BrowserSession:
         return "attempted", (f"form still present ({after} fields, was "
                              f"{fields_before}); no confirmation text found")
 
+    async def _unfinished(self, fields: list[dict]) -> list[dict]:
+        """What stops this form being sent: [{label, kind, problem, index?}]."""
+        out = []
+        for m in missing_required(fields):
+            if not m["label"]:
+                continue    # react-select's hidden twin of a required dropdown
+            if m["kind"] == "combobox":
+                try:
+                    if await self.fields[m["index"]]["frame"].evaluate(
+                            _HOLDS_CHOICE_JS, m["index"]):
+                        continue
+                except Exception:
+                    continue        # unreadable is not the same as empty
+            out.append({**m, "problem": "required and empty"})
+        tab = self.tabs.get(self.active_id) or {}
+        typed = tab.get("typed") or {}
+        for f in fields:
+            want = typed.get(f.get("label"))
+            if want and _repeated(want, f.get("current_value") or ""):
+                out.append({"index": f["index"], "kind": f["kind"],
+                            "label": f["label"], "problem": "holds its answer twice"})
+        for s in await self.file_slots():
+            if s["required"] and not s["filled"]:
+                out.append({"label": s["label"], "kind": "file",
+                            "target": s["target"], "problem": "required and empty"})
+        return out
+
     async def submit_application(self, index: int | None = None) -> dict:
         """Click the submit control. DESTRUCTIVE — the caller (skill) must
         confirm with the user first. If `index` is given, that field is
@@ -4962,6 +5201,11 @@ class BrowserSession:
         An explicit `index` BYPASSES that guard entirely — it clicks whatever
         the caller points at, so only pass one when you have verified the
         element is the real submit.
+
+        Before clicking, checks that every required field and upload slot is
+        filled and that no typed answer was doubled by the site's autofill. If
+        one is not, returns "blocked_required" with `missing` and clicks
+        NOTHING (this also applies to an explicit `index`).
 
         Snapshots the form (labels + current values) just before clicking and
         returns it as `form_snapshot` so the caller can persist what was
@@ -4985,6 +5229,12 @@ class BrowserSession:
                         "form_snapshot": form_snapshot,
                         "note": "no visible submit control found; ask the "
                                 "user to submit manually"}
+        missing = await self._unfinished(form_snapshot)
+        if missing:
+            return {"status": "blocked_required", "missing": missing,
+                    "current_url": self.page.url, "form_snapshot": form_snapshot,
+                    "note": "nothing was clicked: fill each item in `missing`, "
+                            "or leave the job for the user to finish by hand"}
         await loc.click()
         await self.page.wait_for_timeout(3000)
         status, evidence = await self._submission_confirmed(len(form_snapshot))

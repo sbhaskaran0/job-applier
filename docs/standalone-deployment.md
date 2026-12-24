@@ -28,7 +28,7 @@ engine, so the apply logic does not need a rewrite.
 
 The work is, in order:
 
-1. Close two security holes that exist today, on the developer's own machine.
+1. Close two security holes on the developer's own machine (done 2026-12-23).
 2. Separate the app from the developer's repo and Claude login.
 3. Package it as an installer.
 4. Make first run work for someone who is not the original user.
@@ -124,6 +124,11 @@ filling on a cheaper model and keeping Opus for drafting is the obvious lever.
 
 These come from reading the code. No exploit was run against them.
 
+**S1, S2 and S3 were closed on 2026-12-23** in `server/guard.py`: origin and host
+checks on every request, and a tool allowlist for the chat agent. There is no
+per-launch token, so another program on the same machine can still call the API.
+The table keeps the original findings.
+
 | # | Gap | Evidence | Fix |
 |---|---|---|---|
 | S1 | **Any web page can drive the agent.** The chat WebSocket accepts every connection with no origin check, and browsers do not apply cross-origin rules to WebSockets. A page open in the user's browser could connect to `ws://127.0.0.1:8765/ws/chat` and send instructions | `server/chat.py:172` | Check the Origin and Host headers. Require a random per-launch token on the socket and on `/api/*` |
@@ -134,8 +139,8 @@ These come from reading the code. No exploit was run against them.
 | S6 | Any profile on the machine can be opened from the switcher with no check | `server/data_api.py:486` | One profile per Windows account, with data under `%LOCALAPPDATA%\Applyer`, so the Windows sign-in is the boundary |
 | S7 | Dependencies are unpinned. An unpinned update already broke the server on 2026-09-08 | `requirements.txt` | A lock file with hashes, frozen into each build |
 
-S1 and S2 together are the serious finding, and they apply to the developer's
-own machine today, before anyone else installs anything.
+S1 and S2 together were the serious finding: they applied to the developer's
+own machine, before anyone else installed anything.
 
 ## 3. Packaging and install gaps
 

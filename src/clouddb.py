@@ -9,15 +9,24 @@ file-only installs and CI's light test step do not need it.
 """
 
 import os
+import sys
 from pathlib import Path
 
 _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+
+def _under_test() -> bool:
+    """Running from tests/. `.env` is then ignored, so a test that saves an
+    application can never upload it to the real database."""
+    return "pytest" in sys.modules or Path(sys.argv[0]).resolve().parent.name == "tests"
 
 
 def setting(name: str, default: str | None = None) -> str | None:
     value = os.environ.get(name)
     if value:
         return value.strip()
+    if _under_test():
+        return default
     try:
         lines = _ENV_PATH.read_text(encoding="utf-8").splitlines()
     except OSError:

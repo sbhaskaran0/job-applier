@@ -253,7 +253,8 @@ Setup is in `docs/data-model.md`.
 **Schedule it daily** so the digest is waiting for you:
 
 - **Windows** (already registered on this machine as *"JobApplier Watchlist
-  Refresh"*, daily 09:00 + at-logon catch-up):
+  Refresh"*, daily 09:00 + at-logon catch-up; not needed with the hosted
+  database, where the cloud job does this):
   Run `powershell -ExecutionPolicy Bypass -File scripts\setup_refresh_task.ps1`
   to register/update the scheduled task.
   - **Wake timers:** `WakeToRun` only works when the power plan's "Allow wake
@@ -666,6 +667,8 @@ Country Phone Code dropdown read-back fix (the multi-select item) is still open.
 you explicitly say to submit — *unless* you opted into **autonomous mode** for
 that run (above), which submits where it safely can and leaves the rest for you.
 - The browser is **non-headless** — you can take over at any point.
+- **It will not send an unfinished form.** If a required field or upload is still
+empty, submitting returns `blocked_required` with the list and clicks nothing.
 - Confidence gating applies to *answers*; in the default flow submission is
 *always* your call. Autonomous mode is the single, explicit, per-run opt-out.
 
@@ -821,8 +824,11 @@ Notes:
   session into the active profile's `data/token_usage.jsonl`; web-chat turns
   additionally append SDK-reported `source: webchat` records. This feeds the
   dev-loop's cost metric.
-- The chat session runs with the same trust as a terminal session in this
-  repo (`bypassPermissions` inside the project). Approval gates are
+- The chat agent can use the job-applier tools, search your mail for codes,
+  read this project, and change files in your profile folder. It has no shell
+  and cannot open passwords, `.env` or EEO answers. For development work use a
+  terminal session, or set `APPLYER_CHAT_FULL_ACCESS=1` before starting the web
+  app. The server answers only its own pages. Approval gates are
   **conversational** — the skills still pause and ask before submitting, and
   you answer right in the chat. Autonomous runs are still opt-in per run.
 - A chat run opens its own MCP server + browser, independent of any Claude
@@ -923,6 +929,7 @@ result is verified from the page **text**: `submitted` (explicit success
 message), `rejected_spam` (a "flagged as possible spam" banner — left for you
 to submit manually, never auto-retried), or `attempted` (neither — a vanished
 form alone is **not** treated as success). Only `submitted` is logged.
+`blocked_required` means nothing was clicked: `missing` names what is empty.
 
 **Answers / memory**
 
@@ -1076,9 +1083,9 @@ the application form before drafting a letter. If the form has no cover-letter u
 text field or "Cover Letter" section, it tailors the resume only and tells you; it drafts
 a letter anyway only if you ask after hearing that. `/apply-to-job` and `/apply-batch`
 follow the same rule. (Before this, letters were drafted and approved for Stedi,
-2026-11-27, and Clera, 2026-12-20, whose Ashby forms had nowhere to put them.) The
-batch snapshot does not yet report the slot itself; that code change is still planned in
-`docs/tracker-pending.md`.
+2026-11-27, and Clera, 2026-12-20, whose Ashby forms had nowhere to put them.) Since
+2026-12-23 the tools enforce it: `open_job` and `snapshot_job` report `cover_slot`, and
+`create_draft` refuses a letter without one.
 
 ---
 

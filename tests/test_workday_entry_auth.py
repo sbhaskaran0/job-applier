@@ -882,6 +882,10 @@ class SnapFake:
         self.page = FakePage(FakeFrame(), url=url)
         self.entry_status, self.auth_status = entry_status, auth_status
         self.calls = []
+        self.tabs, self.active_id = {}, None
+
+    async def file_slots(self):
+        return []
 
     async def open_job(self, url, new_tab=False, company=""):
         self.calls.append("open_job")

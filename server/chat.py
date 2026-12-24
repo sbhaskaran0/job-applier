@@ -17,9 +17,9 @@ Messages the UI receives:
                                             and the UI should let its
                                             auto-reconnect build a fresh one
 
-The session runs with permission_mode="bypassPermissions" inside this repo —
-the same trust level as running the skills from a terminal. Approval gates
-remain conversational: the skills ask before submitting, and the agent's
+The session runs with permission_mode="bypassPermissions" inside this repo,
+but server/guard.py decides which tools and files it may use: postings and
+forms are untrusted text. Approval gates remain conversational: the skills ask before submitting, and the agent's
 questions arrive as agent_text for the user to answer in the chat.
 
 Two structural rules, both learned from a real wedge (2026-08-11):
@@ -49,6 +49,8 @@ from pathlib import Path
 from fastapi import WebSocket, WebSocketDisconnect
 
 from src import config, profiles
+
+from . import guard
 
 TOOL_PREFIX = "mcp__job-applier__"
 
@@ -172,7 +174,7 @@ async def chat_session(ws: WebSocket) -> None:
     await ws.accept()
     try:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                                      ClaudeSDKClient, ResultMessage,
+                                      ClaudeSDKClient, HookMatcher, ResultMessage,
                                       TextBlock, ToolResultBlock,
                                       ToolUseBlock, UserMessage)
     except ImportError:
@@ -188,6 +190,7 @@ async def chat_session(ws: WebSocket) -> None:
         # on smaller models. Subagents pin their own model in their definition.
         model="opus",
         permission_mode="bypassPermissions",
+        hooks={"PreToolUse": [HookMatcher(hooks=[guard.pre_tool_use])]},
         # user+project: load ~/.claude auth/config AND this repo's .mcp.json,
         # .claude/skills, CLAUDE.md — the same surface a terminal session gets.
         setting_sources=["user", "project"],
