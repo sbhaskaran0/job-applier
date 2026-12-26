@@ -25,7 +25,7 @@ from .providers import extract
 
 _BATCH = 2000
 _lock = threading.Lock()
-_last_try = 0.0
+_next_try = 0.0
 
 
 def _stamp(value) -> str | None:
@@ -262,17 +262,34 @@ def run() -> dict | None:
 
 
 def refresh_if_stale(minutes: float = 30) -> str | None:
-    """Sync unless one was tried in the last `minutes`. Never raises: returns
-    the error text, and the caller carries on with the local copy."""
-    global _last_try
-    if not clouddb.enabled() or time.monotonic() - _last_try < minutes * 60 and _last_try:
+    """Sync unless one was tried in the last `minutes`; a failure is retried
+    after 5, since a laptop that just woke may not be online yet. Never raises:
+    returns the error text, and the caller carries on with the local copy."""
+    if not clouddb.enabled() or time.monotonic() < _next_try:
         return None
-    _last_try = time.monotonic()
+    check_in(minutes)
     try:
         run()
     except Exception as exc:
+        check_in(5)
         return f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"
     return None
+
+
+def check_in(minutes: float) -> None:
+    """Let refresh_if_stale sync again after `minutes`."""
+    global _next_try
+    _next_try = time.monotonic() + minutes * 60
+
+
+def keep_fresh(stop: threading.Event, after=lambda: None) -> None:
+    """Until `stop` is set, sync whenever one is due, then call `after`. It
+    looks every minute rather than sleeping for 30, so a computer waking from
+    sleep catches up at once."""
+    while not stop.wait(60):
+        if clouddb.enabled() and time.monotonic() >= _next_try:
+            refresh_if_stale()
+            after()
 
 
 def push_boards_soon() -> None:

@@ -139,13 +139,13 @@ _refresh_lock = asyncio.Lock()
 
 @router.post("/refresh")
 async def refresh_postings():
-    """Run the same LLM-free ingest as `python -m src.refresh`: fetch every
-    watchlist board, upsert data/postings.db, regenerate the digest."""
+    """Get the newest postings; no LLM is involved. See refresh.update for
+    whether they come from the cloud or from reading the boards here."""
     if _refresh_lock.locked():
         raise HTTPException(409, "a refresh is already running")
     async with _refresh_lock:
         try:
-            summary = await refresh_job.run()
+            summary = await refresh_job.update()
         except Exception as exc:  # surface board-sweep failures to the UI
             raise HTTPException(500, f"refresh failed: {exc}")
     return {
@@ -155,6 +155,8 @@ async def refresh_postings():
         "removed_count": summary["removed_count"],
         "relisted_count": summary["relisted_count"],
         "boards_failed": [f["company"] for f in summary["companies_failed"]],
+        "how": summary["how"],
+        "why": summary.get("why"),
     }
 
 

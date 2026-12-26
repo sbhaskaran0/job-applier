@@ -435,6 +435,24 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-25: the web app now picks up cloud refreshes while it runs**
+  (taskman JOB-115). It synced only at start, so an app left open showed "44
+  hours" though the job had run daily, and Refresh re-read every board from this
+  laptop, which 18 Workday boards refuse.
+  - `sync.keep_fresh` syncs every 30 minutes (5 after a failure), looking once a
+    minute so a computer waking from sleep catches up. The page asks
+    `/api/status` every minute and reloads when `last_refresh` changes.
+  - Refresh calls `refresh.update`: download, then a cloud run if the last
+    refresh is over an hour old (`src/cloudjob.py`, `APPLYER_CLOUD_JOB` in
+    `.env`), then the laptop only if no run can be started. It waits 4 minutes at
+    most because browsers drop a silent request at 5.
+  - **Verified:** one real click: cloud run started, finished and shown in 130 s,
+    31,105 scanned. It lost 6 boards; the 06:00 run lost 1. Runs close together
+    get refused by more Workday boards.
+  - `is_new` still means "first seen in the latest refresh", so an extra refresh
+    takes the NEW tag off roles the morning run found.
+  - The schedule started the job twice on 2026-12-24, 30 s apart. Cause unknown,
+    no harm seen.
 - **2026-12-25: Workday gaps from the S&P Global and BlackRock applications,
   filed, not fixed.** No code changed. Both applications were submitted, but
   `submit_application` returned `attempted`, so they were logged by hand. The

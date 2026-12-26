@@ -141,6 +141,21 @@ uploaded. Files remain the default. Tables, rules and setup:
 [docs/data-model.md](docs/data-model.md). The cloud job:
 [docs/deploy-gcp.md](docs/deploy-gcp.md).
 
+How the running web app gets new postings from it (`refresh.update`,
+`sync.keep_fresh`):
+
+```mermaid
+flowchart TD
+    T["every 30 minutes while the app runs"] --> D["download new results<br/>into data/postings.db"]
+    B["Refresh button"] --> D2["download new results"]
+    D2 --> A{"last refresh<br/>within an hour?"}
+    A -- "yes" --> P["open page updates itself"]
+    A -- "no" --> S{"cloud run<br/>can be started?"}
+    S -- "yes" --> W["wait up to 4 minutes for it"] --> P
+    S -- "no: login expired,<br/>gcloud missing" --> L["read the boards from this<br/>computer, and say why"] --> P
+    D --> P
+```
+
 One card is shown per company + title. It links to the first listing found that
 passes your criteria, and shows the newest posting date among them.
 
@@ -675,8 +690,8 @@ an employer whose board has failed 3+ refreshes in a row carries an amber
 a role with a country-only location carries a **LOCATION UNVERIFIED** badge
 rather than being silently dropped (JOB-138); a **criteria banner** above the
 list names whose criteria scope the feed and how many roles they hide; a chevron opens the full JD in a modal, and a
-**Refresh** button runs the same board sweep as `python -m src.refresh` right
-from the UI. Selecting postings and confirming the apply modal launches a
+**Refresh** button gets the newest postings right from the UI (with the hosted
+database, from the cloud: see the diagram above). Selecting postings and confirming the apply modal launches a
 **real** `/apply-batch` (the autonomous variant shows an explicit warning
 modal first). Write-back from the UI is deliberately narrow: watchlist add
 (same logic as `add_company`), whitelisted profile string facts

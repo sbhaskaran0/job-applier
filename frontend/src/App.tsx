@@ -99,9 +99,13 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(''), 3200)
   }, [])
 
+  // the refresh the list on screen came from; undefined until the first answer
+  const shownRefresh = useRef<string | null | undefined>(undefined)
+
   const reload = useCallback(() => {
     fetchPostings()
       .then((r) => {
+        shownRefresh.current = r.last_refresh
         setPostings(r.postings)
         setPostingsNote(r.note)
         setHiddenByCriteria(r.hidden_by_criteria)
@@ -146,6 +150,24 @@ export default function App() {
   useEffect(() => {
     if (activeId && !chat.typing) reload()
   }, [activeId, chat.typing, reload])
+
+  // The server picks up cloud refreshes on its own; show each one when it lands.
+  useEffect(() => {
+    if (!activeId) return
+    const check = () => {
+      if (document.hidden) return
+      fetchStatus().then((s) => {
+        setStatus(s)
+        if (shownRefresh.current !== undefined && s.last_refresh !== shownRefresh.current) reload()
+      }).catch(() => {})
+    }
+    const timer = window.setInterval(check, 60_000)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [activeId, reload])
 
   useEffect(() => {
     localStorage.setItem('applyer-theme', theme)
