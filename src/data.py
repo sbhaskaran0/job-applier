@@ -606,11 +606,17 @@ def capture_submission(fields: list[dict], company: str = "",
     return result
 
 
+def posting_url(url: str) -> str:
+    """The posting behind a page the board shows after a submit (Greenhouse
+    `/confirmation`, Lever `/thanks`); any other URL is returned unchanged."""
+    return re.sub(r"/(?:confirmation|thanks)/?(?=[?#]|$)", "", (url or "").strip())
+
+
 def _normalize_url(url: str) -> str:
     """Strip the volatile parts of an application URL so the same posting keys
     identically across loads: drop the query string and fragment (tracking
     params like ?gh_src, react-router hashes) and any trailing slash."""
-    u = (url or "").strip().lower()
+    u = posting_url(url).lower()
     u = u.split("#", 1)[0].split("?", 1)[0]
     return u.rstrip("/")
 
@@ -676,7 +682,7 @@ def log_application_record(company: str = "", job_title: str = "", url: str = ""
         config.save_applications(applications)
         return {"status": "updated", "applications_count": len(applications)}
     applications.append({"id": new_id(), "company": company, "job_title": job_title,
-                         "url": url, "date": today, "status": status,
+                         "url": posting_url(url), "date": today, "status": status,
                          "fields": fields or []})
     config.save_applications(applications)
     return {"status": "added", "applications_count": len(applications)}

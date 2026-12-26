@@ -1,5 +1,19 @@
 # Handoff: Workday multi-select misclassification (+ password capture leak)
 
+> **Status note, 2026-12-25.** Still unfixed. Tracked in taskman as JOB-86;
+> related Workday bugs from the same runs: taskman JOB-109 to JOB-113.
+>
+> - Hit live on S&P Global and BlackRock: "How Did You Hear About Us" had to be
+>   picked by hand, and Country Phone Code read back empty while its chip was set.
+> - Line numbers below are stale. `isListbox` is now near line 191 of
+>   `src/browser.py`, still limited to `tag === 'button'`.
+> - A search-and-pick path now exists (`isSearchbox`, `_fill_searchbox`): type,
+>   Enter, pick, verify the chip. These fields never reach it because they scan
+>   as plain text. After the section 3 probe, check whether routing them there is
+>   simpler than section 4 #1-#3.
+> - Section 4 #4 (password leak): the scanner now masks passwords and flags them
+>   `sensitive`. The capture side was not re-checked on 2026-12-25.
+
 > **Status note, 2026-11-13.** Still open and still unfixed: Country Phone Code
 > read-back (the multi-select item this handoff is about). Since this was
 > written, a first Workday application was completed (Capital One, 2026-11-13,

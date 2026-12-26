@@ -655,12 +655,13 @@ async def submit_application(index: int = -1, company: str = "",
     "submitted". The `capture` field summarizes what was persisted."""
     result = await browser.session.submit_application(index if index >= 0 else None)
     snapshot = result.pop("form_snapshot", [])
+    form_url = result.pop("form_url", None) or result.get("current_url", "")
     if result.get("status") == "blocked_required":
         return result               # nothing was sent, so nothing to record
     try:
         result["capture"] = data.capture_submission(
             snapshot, company=company, job_title=job_title,
-            url=result.get("current_url", ""),
+            url=form_url,
             log_application=(result.get("status") == "submitted"))
     except Exception as e:  # capture must never mask a successful submit
         result["capture"] = {"error": f"{type(e).__name__}: {e}"}

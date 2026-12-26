@@ -1,7 +1,7 @@
 # Session handoff — job-applier
 
 Paste into a fresh Claude Code session to restore context. Durable state only;
-per-session narrative lives in `git log` + taskman. Last updated 2026-12-23.
+per-session narrative lives in `git log` + taskman. Last updated 2026-12-25.
 
 **Restart Claude Code before relying on `src/` changes** — the MCP server caches
 code until Claude Code restarts.
@@ -435,6 +435,38 @@ disclosed-salary floor — undisclosed kept + flagged) and carry `min_years`
 proves liveness — apply re-verifies via `get_posting`/`open_job`.
 
 ## Current state
+- **2026-12-25: Workday gaps from the S&P Global and BlackRock applications,
+  filed, not fixed.** No code changed. Both applications were submitted, but
+  `submit_application` returned `attempted`, so they were logged by hand. The
+  keys below are taskman keys.
+  - **JOB-86, the blocker:** "How Did You Hear About Us" and similar Workday
+    lists are filled as plain text, so every new Workday application stops until
+    the user picks the source by hand. Start from
+    `docs/handoff-workday-multiselect.md` and the 2026-12-25 comment on the
+    story, which has a small fix to try first.
+  - **JOB-109:** `authenticate` does not press Sign In on BlackRock (cause not
+    known). **JOB-110:** `fill_repeating_section` says `already_present` when
+    dates are empty. **JOB-111:** `start_application` / `snapshot_job` take the
+    job page for the form; open `<job url>/apply/applyManually` instead.
+    **JOB-112:** `upload_resume` reports "Successfully Uploaded!" as
+    `slot_error`. **JOB-113:** the Day part of a date drops the first fill;
+    refill it once.
+  - **JOB-114, not Workday:** the Applyer chat cannot reach the hosted taskman,
+    though the Connections page can say it is connected.
+  - Seen again since 2026-12-21, recorded as comments: date spinbuttons
+    `not_found` (JOB-87); text inputs `verified: null` and the missed success
+    page (JOB-89).
+- **2026-12-24: two Greenhouse link fixes, from the first live run on the new
+  guardrails.** The feed's Greenhouse links (`embed/job_app?for=..&token=..`)
+  carry the job id only in `token`, which `drafts._job_ids` ignored, so
+  `create_draft` refused every cover letter for them as `form_not_checked`. And
+  the application log kept the address the browser ended on, Greenhouse's
+  `/confirmation` page: `submit_application` now logs the form's address and
+  `data.posting_url` strips `/confirmation` and `/thanks` from any logged link.
+  "Already applied" was never affected (it matches on company + title, and on
+  the job id in either link). The 43 records logged before this were corrected
+  on 2026-12-25, here and in the hosted database; the original is beside the live
+  file as `applications.json.before-link-fix`.
 - **2026-12-23 session, part 2: cutover, and the critical apply-flow fixes.**
   taskman epic "Apply-flow guardrails (critical)".
   - **This install now runs on the hosted database.** `.env` has

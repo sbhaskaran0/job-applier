@@ -106,6 +106,18 @@ def test_private_questions(profile):
         assert not personal.is_private(q), q
 
 
+def test_the_log_keeps_the_posting_link_not_the_thank_you_page(profile):
+    gh = "https://job-boards.greenhouse.io/embed/job_app{}?for=acme&token=5244368007"
+    for title, given, kept in (
+            ("A", gh.format("/confirmation"), gh.format("")),
+            ("B", "https://job-boards.greenhouse.io/acme/jobs/79504/confirmation",
+             "https://job-boards.greenhouse.io/acme/jobs/79504"),
+            ("C", "https://jobs.lever.co/acme/1f2e/thanks", "https://jobs.lever.co/acme/1f2e"),
+            ("D", "https://x.test/confirmation-specialist/12", "https://x.test/confirmation-specialist/12")):
+        data.log_application_record(company="Acme", job_title=title, url=given)
+        assert config.load_applications()[-1]["url"] == kept
+
+
 def test_earlier_applications_get_their_own_record():
     split = personal.split_earlier([
         {"company": "A", "job_title": "T", "date": "2026-09-01", "status": "submitted",

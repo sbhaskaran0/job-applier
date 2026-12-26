@@ -174,11 +174,18 @@ def _slots_path() -> Path:
     return profiles.active().data_dir / "cover-slots.json"
 
 
+# Query parameters that carry a job's board id. `token` is the one in every
+# Greenhouse link the feed hands out (embed/job_app?for=<board>&token=<id>).
+_ID_PARAMS = ("token", "gh_jid", "ashby_jid")
+
+
 def _job_ids(url: str) -> set[str]:
     """The pieces of a posting URL that name the job itself: its board id, in
-    the path or in gh_jid. The same job keeps these across /application pages."""
+    the path or a query parameter. The same job keeps these across
+    /application pages."""
     u = urlsplit(url or "")
-    text = u.path + "/" + "/".join(parse_qs(u.query).get("gh_jid", []))
+    query = parse_qs(u.query)
+    text = "/".join([u.path, *(v for p in _ID_PARAMS for v in query.get(p, []))])
     return {t for t in data.url_tokens(text)
             if len(t) >= 5 and any(c.isdigit() for c in t)}
 
