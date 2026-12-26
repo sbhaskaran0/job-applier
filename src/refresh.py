@@ -252,14 +252,68 @@ async def run() -> dict:
         await ingest.refresh(clouddb.connect)
         summary = await asyncio.to_thread(sync.run)
         if summary is None:     # another process synced this run first
-            last = store.last_run()
-            summary = {**last, "new_rows": [], "prev_gap_hours": None,
-                       "companies_failed": json.loads(last["companies_failed"])}
+            summary = _last_summary()
         return summary
     fetch = await wl.fetch_all_with_status()
     summary = store.refresh_from_fetch(fetch)
     config.DIGEST_PATH.write_text(build_digest(summary), encoding="utf-8")
     return summary
+
+
+_FRESH_HOURS = 1        # a refresh this recent is not repeated
+_CLOUD_WAIT = 240       # seconds; browsers give up on a silent request at 300
+
+
+async def update() -> dict:
+    """What the web app's Refresh button does. With the hosted database: take
+    what the cloud already found, and start a cloud run only if that is over an
+    hour old. Boards are read from this machine only when no cloud run can be
+    started, since several boards refuse this one.
+
+    Returns run()'s summary plus `how`: "current" (already fresh), "cloud",
+    "pending" (the cloud run is still going) or "local" (with `why` when it was
+    not the first choice)."""
+    if not clouddb.enabled():
+        return {**await run(), "how": "local"}
+    from psycopg import OperationalError
+
+    from . import cloudjob, sync
+    deadline = time.monotonic() + _CLOUD_WAIT
+    try:
+        summary = await asyncio.to_thread(sync.run)
+    except OperationalError:
+        raise RuntimeError("the hosted database cannot be reached, so the list "
+                           "shown is the copy saved on this computer") from None
+    age = store.store_age_hours()
+    if age is not None and age <= _FRESH_HOURS:
+        return {**(summary or _last_summary()), "how": "current"}
+    before = store.last_run()
+    try:
+        await asyncio.to_thread(cloudjob.start)
+    except RuntimeError as exc:
+        return {**await run(), "how": "local", "why": str(exc)}
+    while time.monotonic() < deadline:
+        await asyncio.sleep(10)
+        try:
+            await asyncio.to_thread(sync.run)
+        except Exception:       # a dropped connection; the next look may work
+            continue
+        last = store.last_run()
+        if last and (before is None or last["run_at"] != before["run_at"]):
+            cloudjob.finished()
+            return {**_last_summary(), "how": "cloud"}
+    sync.check_in(2)
+    return {**_last_summary(), "how": "pending"}
+
+
+def _last_summary() -> dict:
+    """The newest refresh in the local store, shaped like run()'s summary."""
+    last = store.last_run()
+    if last is None:
+        return {"run_at": None, "total_scanned": 0, "new_count": 0, "removed_count": 0,
+                "relisted_count": 0, "companies_failed": []}
+    return {**last, "new_rows": [], "prev_gap_hours": None,
+            "companies_failed": json.loads(last["companies_failed"] or "[]")}
 
 
 def main() -> int:

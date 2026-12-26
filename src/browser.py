@@ -5235,10 +5235,11 @@ class BrowserSession:
                     "current_url": self.page.url, "form_snapshot": form_snapshot,
                     "note": "nothing was clicked: fill each item in `missing`, "
                             "or leave the job for the user to finish by hand"}
+        form_url = self.page.url        # the click may lead to a thank-you page
         await loc.click()
         await self.page.wait_for_timeout(3000)
         status, evidence = await self._submission_confirmed(len(form_snapshot))
-        return {"status": status,
+        return {"status": status, "form_url": form_url,
                 "confirmation": evidence, "current_url": self.page.url,
                 "form_snapshot": form_snapshot}
 

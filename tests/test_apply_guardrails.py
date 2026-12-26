@@ -169,6 +169,36 @@ def test_cover_letter_text_field_counts(run):
     assert drafts.known_cover_slot("https://x.test/acme/jobs/4455667") == "text"
 
 
+def test_a_greenhouse_link_from_the_feed(run, tmp_path):
+    """Letter, submit and log for the link format the feed hands out, where the
+    job id is only in `token` and the submit ends on another address."""
+    from src import config
+    board = "https://boards.greenhouse.io/embed/job_app?for=acme&token=5244368007"
+    form = "https://job-boards.greenhouse.io/embed/job_app?for=acme&token=5244368007"
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.4")
+    html = GREENHOUSE.replace("{star}", "") + """<script>
+      document.querySelector('form').addEventListener('submit', e => { e.preventDefault();
+        history.pushState({}, '', '/embed/job_app/confirmation' + location.search);
+        document.body.innerHTML = '<h1>Thank you for applying.</h1>' })</script>"""
+
+    async def steps(s):
+        await s.page.route("**/*", lambda r: r.fulfill(body=html, content_type="text/html"))
+        await s.page.goto(form)
+        s.tabs[1]["url"] = board
+        before = _letter(board)
+        await mcp_server.read_form()
+        after = _letter(board)
+        await s.fill_field(index(s, "First Name*"), "Ana")
+        await s.upload_resume(path=str(resume))
+        return before, after, await mcp_server.submit_application(company="Acme", job_title="PM")
+    before, after, sent = run("<p>blank</p>", steps)
+    assert before["reason"] == "form_not_checked" and after["draft_id"]
+    assert sent["status"] == "submitted" and "/confirmation" in sent["current_url"]
+    assert "form_url" not in sent
+    assert [a["url"] for a in config.load_applications()] == [form]
+
+
 # ---- 4. nothing is sent while something required is empty
 def test_submit_refused_until_complete(run, tmp_path):
     files = [tmp_path / "resume.pdf", tmp_path / "cover_letter.pdf"]

@@ -88,6 +88,13 @@ $g = "$env:LOCALAPPDATA\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd"
 
 `Python was not found` printed by `gcloud.cmd` is harmless.
 
+To let the web app's **Refresh** button start the job, name it in the gitignored
+`.env`. The app uses the `gcloud` login of whoever runs it; no key is stored.
+
+```
+APPLYER_CLOUD_JOB=applyer-xxxxxx/us-east4/applyer-refresh
+```
+
 ## Day to day
 
 ```sh

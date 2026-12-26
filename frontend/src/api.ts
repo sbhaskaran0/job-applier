@@ -97,6 +97,10 @@ export async function refreshPostings() {
     removed_count: number
     relisted_count: number
     boards_failed: string[]
+    // current: nothing newer to get · cloud: a cloud run just finished ·
+    // pending: one is still going · local: boards were read from this computer
+    how: 'current' | 'cloud' | 'pending' | 'local'
+    why?: string | null // why no cloud run could be started
   }>
 }
 

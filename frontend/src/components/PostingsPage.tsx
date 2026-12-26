@@ -147,11 +147,16 @@ export default function PostingsPage({
       reload()
       const failed = s.boards_failed.length
         ? ` · ${s.boards_failed.length} board(s) failed` : ''
-      setRefreshNote({
-        text: `Refreshed — ${s.total_scanned.toLocaleString()} scanned · `
-          + `${s.new_count} new · ${s.removed_count} removed${failed}`,
-        error: false,
-      })
+      const counts = `${s.total_scanned.toLocaleString()} scanned · `
+        + `${s.new_count} new · ${s.removed_count} removed${failed}`
+      const text = {
+        current: `Up to date. Last refresh: ${counts}`,
+        cloud: `Refreshed — ${counts}`,
+        pending: 'The cloud refresh is still running. Its results will appear here on their own.',
+        local: `Refreshed — ${counts}`
+          + (s.why ? `. Read from this computer because the cloud refresh could not start: ${s.why}` : ''),
+      }[s.how]
+      setRefreshNote({ text, error: Boolean(s.why) })
     } catch (e) {
       setRefreshNote({ text: e instanceof Error ? e.message : String(e), error: true })
     } finally {
@@ -484,7 +489,7 @@ export default function PostingsPage({
         )}
         {refreshing && (
           <p style={{ color: 'var(--text-4)' }}>
-            Sweeping the watchlist boards — this takes a minute…
+            Getting the latest postings. If the job boards need reading again, this takes a few minutes…
           </p>
         )}
         {refreshNote && (
